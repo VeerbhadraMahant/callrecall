@@ -23,7 +23,14 @@ create table memory_entries (
     unique (id, patient_id, key),
     -- the replacement must belong to the same patient and key
     foreign key (superseded_by, patient_id, key) references memory_entries (id, patient_id, key)
+        deferrable initially deferred   -- the replacement id is reserved before it is inserted
 );
 
 create index memory_entries_active_idx on memory_entries (patient_id, key) where ended_at is null;
 create index memory_entries_history_idx on memory_entries (patient_id, key, created_at, id);
+
+-- At most one active row for a single-valued key. Keep this list in sync with
+-- SINGLE_VALUED_KEYS in memory/store.py (a test checks they match).
+create unique index memory_entries_single_active_idx on memory_entries (patient_id, key)
+    where ended_at is null
+    and key in ('callback_preference', 'insurance_plan', 'preferred_pharmacy');

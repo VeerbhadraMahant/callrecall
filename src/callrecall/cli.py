@@ -98,12 +98,14 @@ def main() -> None:
         print(f"generated {stats['documents']} documents and {stats['facts']} facts in {args.out}")
     elif args.cmd == "ingest":
         from callrecall.ingest.load import ingest
+        from callrecall.ingest.parse import IngestError
 
         try:
-            docs, chunks = ingest(args.path)
-        except (psycopg.Error, OSError) as exc:
+            n = ingest(args.path)
+        except (IngestError, psycopg.Error, OSError) as exc:
             sys.exit(f"ingest failed: {exc}")
-        print(f"ingested {docs} documents, {chunks} chunks")
+        print(f"ingested {n['ingested']}, skipped {n['skipped']}, replaced {n['replaced']} "
+              f"documents; {n['chunks']} chunks written")
     else:
         import uvicorn
 

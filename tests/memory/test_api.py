@@ -52,6 +52,39 @@ async def test_api_cross_patient_404(client, pid):
     assert (await client.get(f"/patients/{pid}-other/memory")).json()[0]["id"] == theirs["id"]
 
 
+async def test_api_rejects_past_expiry_and_huge_ids(client, pid):
+    base = f"/patients/{pid}/memory"
+    past = "2000-01-01T00:00:00Z"
+    assert (await client.post(base, json={"key": "allergy", "value": "v",
+                                          "expires_at": past})).status_code == 422
+    mid = (await client.post(base, json={"key": "allergy", "value": "v"})).json()["id"]
+    body = {"value": "w", "reason": "r", "expires_at": past}
+    assert (await client.post(f"{base}/{mid}/correct", json=body)).status_code == 422
+    for bad in (2**63, 0, -1):
+        r = await client.post(f"{base}/{bad}/correct", json={"value": "w", "reason": "r"})
+        assert r.status_code == 422
+        assert (await client.post(f"{base}/{bad}/retract", json={"reason": "r"})).status_code == 422
+    future = "2999-01-01T00:00:00Z"
+    assert (await client.post(base, json={"key": "allergy", "value": "v2",
+                                          "expires_at": future})).status_code == 201
+
+
+async def test_guard_maps_database_violations():
+    import psycopg
+    import pytest
+    from fastapi import HTTPException
+
+    from callrecall.api.memory import _guard
+
+    for exc, code in ((psycopg.errors.CheckViolation, 422), (psycopg.errors.ForeignKeyViolation, 409)):
+        async def boom(exc=exc):
+            raise exc("x")
+
+        with pytest.raises(HTTPException) as info:
+            await _guard(boom())
+        assert info.value.status_code == code
+
+
 async def test_health_unchanged(client):
     r = await client.get("/health")
     assert r.status_code == 200 and r.json() == {"status": "ok", "db": True}
