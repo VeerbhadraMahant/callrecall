@@ -1,7 +1,9 @@
+from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import AwareDatetime, BaseModel, Field
+import psycopg
+from fastapi import APIRouter, HTTPException, Path, Query, Request
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 
 from callrecall import memory as mem
 
@@ -9,6 +11,16 @@ router = APIRouter(prefix="/patients/{patient_id}/memory", tags=["memory"])
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
+EntryId = Annotated[int, Path(ge=1, le=2**63 - 1)]  # bigint range
+
+
+def _future(v: datetime) -> datetime:
+    if v <= datetime.now(UTC):
+        raise ValueError("expires_at must be in the future")
+    return v
+
+
+Future = Annotated[AwareDatetime, AfterValidator(_future)]
 
 
 class RememberIn(BaseModel):
@@ -16,7 +28,7 @@ class RememberIn(BaseModel):
     value: Text
     source: Text = "manual"
     actor: Text = "system"
-    expires_at: AwareDatetime | None = None
+    expires_at: Future | None = None
 
 
 class CorrectIn(BaseModel):
@@ -24,7 +36,7 @@ class CorrectIn(BaseModel):
     reason: Text
     source: Text = "manual"
     actor: Text = "system"
-    expires_at: AwareDatetime | None = None
+    expires_at: Future | None = None
 
 
 class RetractIn(BaseModel):
@@ -43,6 +55,10 @@ async def _guard(coro):
         raise HTTPException(status_code=404, detail="memory entry not found") from exc
     except mem.EntryEnded as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except psycopg.errors.CheckViolation as exc:
+        raise HTTPException(status_code=422, detail="value rejected by a database constraint") from exc
+    except psycopg.errors.ForeignKeyViolation as exc:
+        raise HTTPException(status_code=409, detail="conflicts with an existing entry") from exc
 
 
 @router.get("")
@@ -56,7 +72,7 @@ async def get_active(
 
 @router.post("", status_code=201)
 async def post_remember(patient_id: str, body: RememberIn, request: Request):
-    return await mem.remember(_pool(request), patient_id, **body.model_dump())
+    return await _guard(mem.remember(_pool(request), patient_id, **body.model_dump()))
 
 
 @router.get("/history")
@@ -65,10 +81,10 @@ async def get_history(patient_id: str, key: Key, request: Request):
 
 
 @router.post("/{entry_id}/correct", status_code=201)
-async def post_correct(patient_id: str, entry_id: int, body: CorrectIn, request: Request):
+async def post_correct(patient_id: str, entry_id: EntryId, body: CorrectIn, request: Request):
     return await _guard(mem.correct(_pool(request), patient_id, entry_id, **body.model_dump()))
 
 
 @router.post("/{entry_id}/retract")
-async def post_retract(patient_id: str, entry_id: int, body: RetractIn, request: Request):
+async def post_retract(patient_id: str, entry_id: EntryId, body: RetractIn, request: Request):
     return await _guard(mem.retract(_pool(request), patient_id, entry_id, **body.model_dump()))

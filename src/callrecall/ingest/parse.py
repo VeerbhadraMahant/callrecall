@@ -1,5 +1,6 @@
 """Extract sections from PDF and markdown files and chunk them."""
 
+import hashlib
 import json
 import math
 import re
@@ -10,6 +11,10 @@ from pypdf import PdfReader
 MAX_WORDS = 350
 OVERLAP = 40
 PDF_HEADING = re.compile(r"^Section (\d+(?:\.\d+)*: .+)$")
+
+
+class IngestError(ValueError):
+    """A source file cannot be parsed; the message names the file."""
 
 
 def parse_markdown(text: str) -> tuple[str, dict, list[tuple[str, str, int | None]]]:
@@ -62,10 +67,21 @@ def split_words(words: list[str]) -> list[list[str]]:
 
 def chunk_document(path: Path, rel_path: str) -> tuple[dict, list[dict]]:
     """Return (document row, chunk rows) for one file; chunks have ord, text and metadata."""
-    title, meta, sections = (
-        parse_pdf(path) if path.suffix == ".pdf" else parse_markdown(path.read_text(encoding="utf-8"))
-    )
-    doc = {"source_path": rel_path, "doc_type": meta["doc_type"], "title": title, "metadata": meta}
+    try:
+        title, meta, sections = (
+            parse_pdf(path) if path.suffix == ".pdf"
+            else parse_markdown(path.read_text(encoding="utf-8"))
+        )
+    except ValueError as exc:  # malformed front matter or PDF metadata JSON
+        raise IngestError(f"{rel_path}: malformed front matter or metadata ({exc})") from exc
+    if "doc_type" not in meta:
+        raise IngestError(f"{rel_path}: missing doc_type in front matter or metadata")
+    # the hash covers everything that decides the chunks, so a change to any of it re-ingests
+    digest = hashlib.sha256(
+        json.dumps([title, meta, sections, MAX_WORDS, OVERLAP], sort_keys=True).encode()
+    ).hexdigest()
+    doc = {"source_path": rel_path, "doc_type": meta["doc_type"], "title": title,
+           "metadata": {**meta, "content_sha256": digest}}
     chunks = []
     for heading, body, page in sections:
         if not body:

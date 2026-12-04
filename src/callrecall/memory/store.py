@@ -29,13 +29,47 @@ class EntryEnded(ValueError):
     """The entry was already superseded or retracted."""
 
 
-async def _insert(cur, patient_id, key, value, source, actor, expires_at) -> dict:
+_SEQ = "memory_entries_id_seq"
+
+
+async def _insert(cur, patient_id, key, value, source, actor, expires_at, entry_id=None) -> dict:
     await cur.execute(
-        f"insert into memory_entries (patient_id, key, value, source, created_by, expires_at) "
-        f"values (%s, %s, %s, %s, %s, %s) returning {_COLS}",
-        (patient_id, key, value, source, actor, expires_at),
+        f"insert into memory_entries (id, patient_id, key, value, source, created_by, expires_at) "
+        f"overriding system value values (coalesce(%s, nextval(%s)), %s, %s, %s, %s, %s, %s) "
+        f"returning {_COLS}",
+        (entry_id, _SEQ, patient_id, key, value, source, actor, expires_at),
     )
     return await cur.fetchone()
+
+
+async def _lock_key(cur, patient_id: str, key: str) -> None:
+    # serialises every writer for one patient and key (remember, correct, retract)
+    await cur.execute(
+        "select pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{patient_id}/{key}",)
+    )
+
+
+async def _replace(cur, old_id, patient_id, key, value, source, actor, expires_at, reason) -> dict:
+    """End the old entry, then insert its replacement. The single-valued unique index forbids two
+    active rows even briefly, so the replacement id is reserved first; the superseded_by foreign
+    key is deferred to commit."""
+    await cur.execute("select nextval(%s) as id", (_SEQ,))
+    new_id = (await cur.fetchone())["id"]
+    await _end(cur, old_id, "superseded", reason, actor, new_id)
+    return await _insert(cur, patient_id, key, value, source, actor, expires_at, new_id)
+
+
+async def _lock_for_update(cur, patient_id: str, entry_id: int) -> dict:
+    """Find the entry's key, take the key lock, then lock the row. Taking the key lock first, as
+    remember does, means a concurrent remember cannot miss the row this call is about to end."""
+    await cur.execute(
+        "select key from memory_entries where id = %s and patient_id = %s", (entry_id, patient_id)
+    )
+    found = await cur.fetchone()
+    if found is None:
+        raise EntryNotFound(f"memory entry {entry_id} not found for patient")
+    await _lock_key(cur, patient_id, found["key"])
+    return await _lock_entry(cur, patient_id, entry_id)
 
 
 async def _end(cur, entry_id, kind, reason, actor, superseded_by=None) -> None:
@@ -65,22 +99,19 @@ async def remember(
 ) -> dict:
     """Add a fact. For a single-valued key the current entry is superseded by the new one."""
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-        # serialises concurrent writers for the same patient and key
-        await cur.execute(
-            "select pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{patient_id}/{key}",)
-        )
-        old = None
+        await _lock_key(cur, patient_id, key)
         if key in SINGLE_VALUED_KEYS:
+            # the unique index allows at most one active row per patient and key
             await cur.execute(
                 "select id from memory_entries "
                 "where patient_id = %s and key = %s and ended_at is null for update",
                 (patient_id, key),
             )
             old = await cur.fetchone()
-        new = await _insert(cur, patient_id, key, value, source, actor, expires_at)
-        if old:
-            await _end(cur, old["id"], "superseded", f"replaced by {source}", actor, new["id"])
-        return new
+            if old:
+                return await _replace(cur, old["id"], patient_id, key, value, source, actor,
+                                      expires_at, f"replaced by {source}")
+        return await _insert(cur, patient_id, key, value, source, actor, expires_at)
 
 
 async def correct(
@@ -89,10 +120,9 @@ async def correct(
 ) -> dict:
     """Replace an entry's value with a new entry that supersedes it; return the new entry."""
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-        old = await _lock_entry(cur, patient_id, entry_id)
-        new = await _insert(cur, patient_id, old["key"], value, source, actor, expires_at)
-        await _end(cur, entry_id, "superseded", reason, actor, new["id"])
-        return new
+        old = await _lock_for_update(cur, patient_id, entry_id)
+        return await _replace(cur, entry_id, patient_id, old["key"], value, source, actor,
+                              expires_at, reason)
 
 
 async def retract(
@@ -101,7 +131,7 @@ async def retract(
 ) -> dict:
     """Mark an entry wrong or no longer true. It stays in history."""
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-        await _lock_entry(cur, patient_id, entry_id)
+        await _lock_for_update(cur, patient_id, entry_id)
         await _end(cur, entry_id, "retracted", reason, actor)
         await cur.execute(f"select {_COLS} from memory_entries where id = %s", (entry_id,))
         return await cur.fetchone()
@@ -132,6 +162,11 @@ async def history(pool: AsyncConnectionPool, patient_id: str, key: str) -> list[
         return await cur.fetchall()
 
 
+def _clean(text: str) -> str:
+    """One line, and no brackets, so stored text cannot imitate a [memory:N] citation."""
+    return " ".join(text.split()).replace("[", "(").replace("]", ")")
+
+
 async def context_block(
     pool: AsyncConnectionPool, patient_id: str, *, keys: list[str] | None = None,
     as_of: datetime | None = None,
@@ -144,7 +179,7 @@ async def context_block(
     for r in rows:
         exp = f", expires {r['expires_at']:%Y-%m-%d}" if r["expires_at"] else ""
         lines.append(
-            f"[memory:{r['id']}] {r['key']}: {r['value']} "
-            f"(source {r['source']}, recorded {r['created_at']:%Y-%m-%d}{exp})"
+            f"[memory:{r['id']}] {r['key']}: {_clean(r['value'])} "
+            f"(source {_clean(r['source'])}, recorded {r['created_at']:%Y-%m-%d}{exp})"
         )
     return "\n".join(lines)

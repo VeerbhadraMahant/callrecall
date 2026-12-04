@@ -17,7 +17,17 @@ replacement to have the same patient and key. A partial index covers "active mem
 Single-valued keys (`SINGLE_VALUED_KEYS` in `memory/store.py`: insurance_plan, callback_preference,
 preferred_pharmacy) supersede the current entry when a new value is remembered. Every other key
 is multi-valued: several entries are active together and each is corrected or retracted alone.
-Writers for the same patient and key are serialised with an advisory lock.
+Locking: every write (`remember`, `correct`, `retract`) first takes a transaction-scoped
+advisory lock on (patient, key), then the row lock (`correct` and `retract` read the entry's key
+first, take the key lock, then lock the row with `for update`). Writers for one patient and key
+therefore run one at a time, so under READ COMMITTED a concurrent `remember` always sees the
+result of a `correct`. As a backstop the database enforces it: a unique partial index on
+(patient_id, key) where `ended_at` is null and key is single-valued allows at most one active
+row, so at most one row is ever superseded. The index list must match `SINGLE_VALUED_KEYS`
+(a test checks this). Because the index forbids two active rows even briefly, a replacement id
+is reserved from the sequence, the old row is ended pointing at it, then the new row is inserted;
+the `superseded_by` foreign key is deferred to commit. `context_block` collapses whitespace and
+turns brackets in values and sources into parentheses so stored text cannot forge a citation.
 
 ## Correction and expiry
 
@@ -47,4 +57,5 @@ resolves through `history` or the correction routes, which also show how a fact 
 - No LLM extraction of facts from transcripts; entries come from explicit calls.
 - No encryption at rest and no authentication on the routes; `actor` is a caller-supplied label.
 - No automatic review of expired entries and no conflict detection across keys.
-- The single-valued key list is code, not data; a new single-valued key needs a code change.
+- The single-valued key list is code and SQL; a new single-valued key needs a code change and a
+  new migration for the index.
