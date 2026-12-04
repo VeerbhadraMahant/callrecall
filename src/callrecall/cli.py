@@ -59,6 +59,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="callrecall")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
+    embed = sub.add_parser("embed")
+    embed.add_argument("--batch-size", type=int, default=Settings().embed_batch_size)
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
@@ -70,6 +72,20 @@ def main() -> None:
         except (psycopg.Error, RuntimeError, OSError) as exc:
             sys.exit(f"migrate failed: {exc}")
         print(f"applied: {', '.join(applied)}" if applied else "no pending migrations")
+    elif args.cmd == "embed":
+        from pgvector.psycopg import register_vector
+
+        from callrecall.retrieval.embed import BgeEmbedder, embed_missing
+
+        s = Settings()
+        try:
+            with psycopg.connect(s.database_url) as conn:
+                register_vector(conn)
+                done, total = embed_missing(
+                    conn, BgeEmbedder(s.embed_model, args.batch_size), args.batch_size)
+        except (psycopg.Error, OSError) as exc:
+            sys.exit(f"embed failed: {exc}")
+        print(f"embedded {done} chunks; {total} chunks total")
     else:
         import uvicorn
 
