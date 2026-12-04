@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 
+from callrecall.api.memory import router as memory_router
 from callrecall.db import create_pool
 
 log = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CallRecall", lifespan=lifespan)
+app.include_router(memory_router)
 
 
 @app.get("/health")
