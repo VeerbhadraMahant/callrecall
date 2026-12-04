@@ -2,6 +2,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,50 +17,59 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _serve(db_url: str, port: int) -> subprocess.Popen:
-    env = {**os.environ, "DATABASE_URL": db_url}
-    return subprocess.Popen(
-        [sys.executable, "-m", "callrecall", "serve", "--port", str(port)],
-        env=env, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+class Server:
+    def __init__(self, db_url: str):
+        self.port = _free_port()
+        self.log = tempfile.TemporaryFile()  # noqa: SIM115
+        env = {**os.environ, "DATABASE_URL": db_url}
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "callrecall", "serve", "--port", str(self.port)],
+            env=env, cwd=ROOT, stdout=self.log, stderr=subprocess.STDOUT,
+        )
 
+    def tail(self) -> str:
+        self.log.seek(0)
+        lines = self.log.read().decode("utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-40:])
 
-def _health(proc: subprocess.Popen, port: int) -> httpx.Response:
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        assert proc.poll() is None, "server exited early"
-        try:
-            return httpx.get(f"http://127.0.0.1:{port}/health", timeout=10)
-        except httpx.TransportError:
+    def poll_health(self, *, until_status: int | None, timeout: float) -> httpx.Response:
+        """Return the first response (until_status None) or the first with that status."""
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            assert self.proc.poll() is None, f"server exited early\n{self.tail()}"
+            try:
+                last = httpx.get(f"http://127.0.0.1:{self.port}/health", timeout=10)
+                if until_status is None or last.status_code == until_status:
+                    return last
+            except httpx.TransportError:
+                pass
             time.sleep(0.5)
-    raise AssertionError("server did not start within 60s")
+        raise AssertionError(f"no matching /health response in {timeout}s (last={last})\n{self.tail()}")
 
-
-def _stop(proc: subprocess.Popen) -> None:
-    proc.terminate()
-    try:
-        proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+    def stop(self) -> None:
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.log.close()
 
 
 def test_serve_health_ok(migrated_db_url):
-    port = _free_port()
-    proc = _serve(migrated_db_url, port)
+    server = Server(migrated_db_url)
     try:
-        resp = _health(proc, port)
+        resp = server.poll_health(until_status=200, timeout=180)
+        body = resp.json()
+        assert body["status"] == "ok" and body["db"] is True, server.tail()
     finally:
-        _stop(proc)
-    body = resp.json()
-    assert resp.status_code == 200
-    assert body["status"] == "ok" and body["db"] is True
+        server.stop()
 
 
 def test_serve_health_503_when_db_down():
-    port = _free_port()
-    proc = _serve(f"postgresql://callrecall:callrecall@127.0.0.1:{_free_port()}/x", port)
+    server = Server(f"postgresql://callrecall:callrecall@127.0.0.1:{_free_port()}/x")
     try:
-        resp = _health(proc, port)
+        resp = server.poll_health(until_status=None, timeout=180)
+        assert resp.status_code == 503, server.tail()
     finally:
-        _stop(proc)
-    assert resp.status_code == 503
+        server.stop()

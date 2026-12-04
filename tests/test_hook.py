@@ -66,3 +66,20 @@ def test_garbage_stdin_blocked():
 def test_inactive_without_force_or_tag(tmp_path):
     path = str(tmp_path / "tests" / "contract" / "x.py")
     assert _run(_edit(path), force=False, project=tmp_path) == 0
+
+
+def test_false_positives_allowed():
+    assert _run(_cmd('git commit -m "touch tests/contract docs, install deps"')) == 0
+    assert _run(_cmd(r'grep -rn "cp\|rm" tests/contract')) == 0
+    assert _run(_cmd("git checkout contract-v1 -- tests/contract")) == 0
+    assert _run(_cmd("git restore --source contract-v1 tests/contract")) == 0
+
+
+def test_chained_repair_with_write_blocked():
+    assert _run(_cmd("git checkout contract-v1 -- tests/contract && rm tests/contract/x.py")) == 2
+
+
+def test_tag_tampering_blocked():
+    assert _run(_cmd("git tag -a -f contract-v1")) == 2
+    assert _run(_cmd("git update-ref refs/tags/contract-v1 HEAD")) == 2
+    assert _run(_cmd("git push origin :contract-v1")) == 2

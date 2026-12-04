@@ -10,6 +10,10 @@ from callrecall.config import Settings
 LOCK_ID = 727_352_001  # arbitrary constant; serializes concurrent `migrate` runs
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
+
+
 def migrate(database_url: str | None = None) -> list[str]:
     """Apply pending migrations in filename order; return the files applied."""
     files = sorted(
@@ -30,7 +34,7 @@ def migrate(database_url: str | None = None) -> list[str]:
         done = dict(conn.execute("select filename, sha256 from schema_migrations"))
         for f in files:
             sql = f.read_text(encoding="utf-8")
-            digest = hashlib.sha256(sql.replace("\r\n", "\n").encode()).hexdigest()
+            digest = _digest(sql)
             if f.name in done:
                 if done[f.name] not in (None, digest):
                     raise RuntimeError(f"applied migration {f.name} was modified")
@@ -42,6 +46,12 @@ def migrate(database_url: str | None = None) -> list[str]:
                     (f.name, digest),
                 )
             applied.append(f.name)
+        # rows recorded before checksums existed
+        for f in files:
+            conn.execute(
+                "update schema_migrations set sha256 = %s where filename = %s and sha256 is null",
+                (_digest(f.read_text(encoding="utf-8")), f.name),
+            )
     return applied
 
 

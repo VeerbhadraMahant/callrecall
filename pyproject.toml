@@ -44,6 +44,7 @@ torch = { index = "pytorch-cu128" }
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["tests/contract", "tests/test_frozen_contract.py", ".claude/hooks"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

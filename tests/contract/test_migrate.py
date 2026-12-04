@@ -1,5 +1,4 @@
 import psycopg
-from conftest import run_cli
 
 
 def _count(url: str) -> int:
@@ -7,7 +6,7 @@ def _count(url: str) -> int:
         return conn.execute("select count(*) from schema_migrations").fetchone()[0]
 
 
-def test_migrate_is_idempotent(empty_db_url):
+def test_migrate_is_idempotent(empty_db_url, run_cli):
     first = run_cli(empty_db_url, "migrate")
     assert first.returncode == 0, first.stderr
     with psycopg.connect(empty_db_url) as conn:

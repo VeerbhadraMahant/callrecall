@@ -24,6 +24,6 @@ async def health(request: Request):
         async with request.app.state.pool.connection(timeout=2) as conn:
             await conn.execute("select 1")
     except Exception as exc:
-        log.exception("health check failed")
+        log.warning("health check failed: %r", exc)
         raise HTTPException(status_code=503, detail="db unreachable") from exc
     return {"status": "ok", "db": True}

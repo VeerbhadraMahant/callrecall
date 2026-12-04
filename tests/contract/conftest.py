@@ -8,7 +8,8 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 ADMIN_URL = os.environ.get(
-    "CALLRECALL_TEST_ADMIN_URL", "postgresql://callrecall:callrecall@localhost:5433/callrecall"
+    "CALLRECALL_TEST_ADMIN_URL",
+    f"postgresql://callrecall:callrecall@localhost:{os.environ.get('DB_PORT', '5433')}/callrecall",
 )
 TEST_DB = os.environ.get("CALLRECALL_TEST_DB", "callrecall_test")
 
@@ -25,12 +26,18 @@ def _create(name: str) -> str:
     return make_conninfo(ADMIN_URL, dbname=name)
 
 
-def run_cli(db_url: str, *args: str) -> subprocess.CompletedProcess:
+def _run_cli(db_url: str, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "DATABASE_URL": db_url}
     return subprocess.run(
         [sys.executable, "-m", "callrecall", *args],
-        check=False, env=env, capture_output=True, text=True, timeout=120,
+        check=False, env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=120,
     )
+
+
+@pytest.fixture
+def run_cli():
+    return _run_cli
 
 
 @pytest.fixture
@@ -43,7 +50,7 @@ def empty_db_url():
 @pytest.fixture(scope="session")
 def migrated_db_url():
     url = _create(TEST_DB)
-    result = run_cli(url, "migrate")
+    result = _run_cli(url, "migrate")
     assert result.returncode == 0, result.stderr
     yield url
     _drop(TEST_DB)

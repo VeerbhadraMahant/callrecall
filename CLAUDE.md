@@ -15,6 +15,8 @@
   `uv run callrecall migrate` (advisory-locked, sha256 recorded).
   `001_core.sql` exists; `002_memory.sql` is reserved for the memory store; `003_*` onward for
   everything else. Never edit an applied migration; add a new one.
+- Each migration runs in one transaction, so no `create index concurrently`.
+- Changing `DB_PORT` also requires changing `DATABASE_URL` and `CALLRECALL_TEST_ADMIN_URL`.
 
 ## Commands
 
