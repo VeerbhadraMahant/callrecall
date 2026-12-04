@@ -59,6 +59,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="callrecall")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
+    gen = sub.add_parser("generate-corpus")
+    gen.add_argument("--out", default="data/corpus")
+    gen.add_argument("--seed", type=int, default=7)
+    ing = sub.add_parser("ingest")
+    ing.add_argument("path", nargs="?", default="data/corpus")
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
@@ -70,6 +75,19 @@ def main() -> None:
         except (psycopg.Error, RuntimeError, OSError) as exc:
             sys.exit(f"migrate failed: {exc}")
         print(f"applied: {', '.join(applied)}" if applied else "no pending migrations")
+    elif args.cmd == "generate-corpus":
+        from callrecall.ingest.generate import generate_corpus
+
+        stats = generate_corpus(args.out, args.seed)
+        print(f"generated {stats['documents']} documents and {stats['facts']} facts in {args.out}")
+    elif args.cmd == "ingest":
+        from callrecall.ingest.load import ingest
+
+        try:
+            docs, chunks = ingest(args.path)
+        except (psycopg.Error, OSError) as exc:
+            sys.exit(f"ingest failed: {exc}")
+        print(f"ingested {docs} documents, {chunks} chunks")
     else:
         import uvicorn
 
