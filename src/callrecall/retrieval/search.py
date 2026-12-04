@@ -1,28 +1,43 @@
 import asyncio
+from concurrent.futures import Executor
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import lru_cache
 
+from callrecall.config import Settings
 from callrecall.retrieval.embed import Reranker
 
-KEYWORD_SQL = """
-select c.id, ts_rank_cd(c.tsv, q) as score
-from chunks c, websearch_to_tsquery('english', %s) q
-where c.tsv @@ q
+_KW_QUERY = {
+    "and": "plainto_tsquery('english', %s)",
+    # OR over the same lexemes plainto_tsquery produces; an empty query matches nothing
+    "or": "to_tsquery('english', replace(plainto_tsquery('english', %s)::text, ' & ', ' | '))",
+}
+
+KEYWORD_SQL = {
+    op: f"""
+select c.id, ts_rank_cd(c.tsv, q.q) as score, c.document_id, d.source_path, d.title,
+       d.doc_type, c.ord, d.metadata || c.metadata as metadata, c.text
+from chunks c join documents d on d.id = c.document_id,
+     (select {expr} as q) q
+where c.tsv @@ q.q
 order by score desc, c.id
 limit %s
 """
+    for op, expr in _KW_QUERY.items()
+}
 
 DENSE_SQL = """
-select id, 1 - (embedding <=> %s) as score
-from chunks
-order by embedding <=> %s
-limit %s
-"""
-
-DETAIL_SQL = """
-select c.id, c.document_id, d.source_path, d.title, d.doc_type, c.ord,
+with top as (
+    select id, 1 - (embedding <=> %s) as score
+    from chunks
+    where embedding is not null
+    order by embedding <=> %s
+    limit %s
+)
+select c.id, top.score, c.document_id, d.source_path, d.title, d.doc_type, c.ord,
        d.metadata || c.metadata as metadata, c.text
-from chunks c join documents d on d.id = c.document_id
-where c.id = any(%s)
+from top join chunks c on c.id = top.id join documents d on d.id = c.document_id
+order by top.score desc, c.id
 """
 
 
@@ -45,19 +60,23 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
     return sorted(scores.items(), key=lambda kv: -kv[1])  # stable: ties keep first-seen order
 
 
-async def _keyword(pool, query: str, n: int) -> list[tuple[int, float]]:
-    async with pool.connection() as conn:
-        cur = await conn.execute(KEYWORD_SQL, (query, n))
-        return [(r[0], float(r[1])) for r in await cur.fetchall()]
+@lru_cache(maxsize=1)
+def _defaults() -> Settings:
+    return Settings()
 
 
-async def _dense(pool, qvec, n: int, ef_search: int) -> list[tuple[int, float]]:
-    async with pool.connection() as conn, conn.transaction():
-        # SET LOCAL scopes ef_search to this transaction, so pooled connections never leak it.
-        # It must be >= n or the HNSW scan returns fewer than n rows.
-        await conn.execute("select set_config('hnsw.ef_search', %s, true)", (str(max(ef_search, n)),))
-        cur = await conn.execute(DENSE_SQL, (qvec, qvec, n))
-        return [(r[0], float(r[1])) for r in await cur.fetchall()]
+async def _fetch_candidates(pool, query, qvec, stages, n, ef_search, keyword_op, pipeline):
+    """One connection, one transaction; pipelined it is at most 2 round trips."""
+    async with (pool.connection() as conn, conn.pipeline() if pipeline else nullcontext(),
+                conn.transaction()):
+        if stages.dense:
+            # Transaction-local, so pooled connections never leak it. Must be >= n or the
+            # HNSW scan returns fewer than n rows.
+            await conn.execute(
+                "select set_config('hnsw.ef_search', %s, true)", (str(max(ef_search, n)),))
+        kw = await conn.execute(KEYWORD_SQL[keyword_op], (query, n)) if stages.keyword else None
+        dn = await conn.execute(DENSE_SQL, (qvec, qvec, n)) if stages.dense else None
+        return (await kw.fetchall() if kw else []), (await dn.fetchall() if dn else [])
 
 
 async def search(
@@ -67,12 +86,24 @@ async def search(
     qvec=None,
     stages: Stages = Stages(),
     k: int = 5,
-    n: int = 50,
-    m: int = 20,
-    ef_search: int = 64,
+    n: int | None = None,
+    m: int | None = None,
+    ef_search: int | None = None,
     rrf_k: int = 60,
+    keyword_op: str | None = None,
+    pipeline: bool | None = None,
     reranker: Reranker | None = None,
+    rerank_executor: Executor | None = None,
 ) -> list[dict]:
+    """n, m, ef_search and keyword_op default to Settings; every one is a per-call override."""
+    d = _defaults()
+    n = d.candidates_n if n is None else n
+    m = d.rerank_m if m is None else m
+    ef_search = d.ef_search if ef_search is None else ef_search
+    keyword_op = keyword_op or d.keyword_op
+    pipeline = d.search_pipeline if pipeline is None else pipeline
+    if keyword_op not in KEYWORD_SQL:
+        raise ValueError("keyword_op must be 'or' or 'and'")
     if not (stages.keyword or stages.dense):
         raise ValueError("at least one of keyword/dense must be enabled")
     if stages.dense and qvec is None:
@@ -82,14 +113,11 @@ async def search(
     if stages.keyword and stages.dense and not stages.fusion:
         raise ValueError("fusion=False is only defined when a single stage is enabled")
 
-    jobs = []
-    if stages.keyword:
-        jobs.append(_keyword(pool, query, n))
-    if stages.dense:
-        jobs.append(_dense(pool, qvec, n, ef_search))
-    runs = await asyncio.gather(*jobs)  # keyword and dense run on separate connections
-    kw_run = runs[0] if stages.keyword else []
-    dn_run = runs[-1] if stages.dense else []
+    kw_rows, dn_rows = await _fetch_candidates(
+        pool, query, qvec, stages, n, ef_search, keyword_op, pipeline)
+    rows = {r[0]: r for r in dn_rows} | {r[0]: r for r in kw_rows}
+    kw_run = [(r[0], float(r[1])) for r in kw_rows]
+    dn_run = [(r[0], float(r[1])) for r in dn_rows]
     kw_rank = {cid: i for i, (cid, _) in enumerate(kw_run, start=1)}
     dn_rank = {cid: i for i, (cid, _) in enumerate(dn_run, start=1)}
     kw_score, dn_score = dict(kw_run), dict(dn_run)
@@ -107,16 +135,12 @@ async def search(
     if not order:
         return []
 
-    async with pool.connection() as conn:
-        cur = await conn.execute(DETAIL_SQL, (order,))
-        rows = {r[0]: r for r in await cur.fetchall()}
-
     results = []
     for cid in order:
         r = rows[cid]
         results.append({
-            "chunk_id": cid, "document_id": r[1], "source_path": r[2], "title": r[3],
-            "doc_type": r[4], "ord": r[5], "metadata": r[6], "text": r[7],
+            "chunk_id": cid, "document_id": r[2], "source_path": r[3], "title": r[4],
+            "doc_type": r[5], "ord": r[6], "metadata": r[7], "text": r[8],
             "keyword_rank": kw_rank.get(cid), "keyword_score": kw_score.get(cid),
             "dense_rank": dn_rank.get(cid), "dense_score": dn_score.get(cid),
             "rrf_score": rrf_score.get(cid),
@@ -124,7 +148,8 @@ async def search(
         })
 
     if stages.rerank:
-        scores = await asyncio.to_thread(reranker.score, query, [r["text"] for r in results])
+        scores = await asyncio.get_running_loop().run_in_executor(
+            rerank_executor, reranker.score, query, [r["text"] for r in results])
         for r, s in zip(results, scores, strict=True):
             r["rerank_score"] = s
         results.sort(key=lambda r: -r["rerank_score"])

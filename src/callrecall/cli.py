@@ -59,6 +59,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="callrecall")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
+    sub.add_parser("download-models")
     embed = sub.add_parser("embed")
     embed.add_argument("--batch-size", type=int, default=Settings().embed_batch_size)
     gen = sub.add_parser("generate-corpus")
@@ -77,6 +78,13 @@ def main() -> None:
         except (psycopg.Error, RuntimeError, OSError) as exc:
             sys.exit(f"migrate failed: {exc}")
         print(f"applied: {', '.join(applied)}" if applied else "no pending migrations")
+    elif args.cmd == "download-models":
+        from callrecall.retrieval.embed import BgeEmbedder, CrossEncoderReranker
+
+        s = Settings()
+        BgeEmbedder(s.embed_model).load()
+        CrossEncoderReranker(s.rerank_model).load()
+        print(f"models ready: {s.embed_model}, {s.rerank_model}")
     elif args.cmd == "embed":
         from pgvector.psycopg import register_vector
 

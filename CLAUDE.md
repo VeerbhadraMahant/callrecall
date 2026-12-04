@@ -24,6 +24,10 @@
 - Lint: `uv run ruff check .` (line length 100)
 - Work on a feature branch; never push to the default branch.
 
+## Retrieval and evals
+
+- `/retrieve` caches results in-process: evals must call `search()` in-process or pass `cache=false`.
+
 ## Frozen tests
 
 tests/contract/ and tests/test_frozen_contract.py are frozen by the project owner (enforced by the hook in .claude/ from git tag `contract-v1`). Never edit, delete, or rename them, never weaken the hook, and never delete or move the `contract-v1` tag. Add new tests in other files. If a frozen test blocks legitimate work, stop and ask the owner.

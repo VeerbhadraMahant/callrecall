@@ -1,16 +1,19 @@
 import asyncio
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from callrecall.config import Settings
-from callrecall.retrieval.batcher import QueryBatcher
+from callrecall.retrieval.batcher import BatcherBusy, BatcherTimeout, QueryBatcher
 from callrecall.retrieval.cache import LRUCache, normalize
 from callrecall.retrieval.embed import BgeEmbedder, CrossEncoderReranker, Embedder, Reranker
 from callrecall.retrieval.search import Stages, search
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 class RetrieveRequest(BaseModel):
@@ -18,6 +21,7 @@ class RetrieveRequest(BaseModel):
     k: int = Field(default=5, ge=1, le=50)
     rerank: bool = False
     mode: Literal["hybrid", "keyword", "dense"] = "hybrid"
+    cache: bool = True  # evals pass false so cached results never contaminate measurements
 
 
 class RetrievalService:
@@ -31,38 +35,56 @@ class RetrievalService:
         self.s = settings
         self.embedder = embedder or BgeEmbedder(settings.embed_model, settings.embed_batch_size)
         self.reranker = reranker or CrossEncoderReranker(settings.rerank_model)
-        self.batcher = QueryBatcher(self.embedder, settings.batch_max_size,
-                                    settings.batch_max_wait_ms)
+        # one worker each, so a slow rerank can never starve query embedding
+        self.embed_pool = ThreadPoolExecutor(1, thread_name_prefix="embed")
+        self.rerank_pool = ThreadPoolExecutor(1, thread_name_prefix="rerank")
+        self.batcher = QueryBatcher(
+            self.embedder, settings.batch_max_size, settings.batch_max_wait_ms,
+            settings.batch_queue_max, settings.batch_timeout_s, self.embed_pool)
         self.cache = LRUCache(settings.cache_size)
-        self._warm: asyncio.Task | None = None
+        self._warm: list[asyncio.Future] = []
 
     def warm(self) -> None:
-        if self.s.warmup and hasattr(self.embedder, "load"):
-            self._warm = asyncio.get_running_loop().create_task(
-                asyncio.to_thread(self.embedder.load))
+        loop = asyncio.get_running_loop()
+        for enabled, model, pool in ((self.s.warmup, self.embedder, self.embed_pool),
+                                     (self.s.warmup_rerank, self.reranker, self.rerank_pool)):
+            if enabled and hasattr(model, "load"):
+                self._warm.append(loop.run_in_executor(pool, model.load))
 
     async def close(self) -> None:
-        if self._warm:
-            self._warm.cancel()
-            await asyncio.gather(self._warm, return_exceptions=True)
+        for t in self._warm:
+            t.cancel()
+        await asyncio.gather(*self._warm, return_exceptions=True)
         await self.batcher.close()
+        self.embed_pool.shutdown(wait=False, cancel_futures=True)
+        self.rerank_pool.shutdown(wait=False, cancel_futures=True)
 
-    async def retrieve(self, req: RetrieveRequest) -> list[dict]:
-        key = (normalize(req.query), req.k, req.rerank, req.mode)
-        hit = self.cache.get(key)
-        if hit is not None:
-            return hit
-        dense = req.mode != "keyword"
-        qvec = await self.batcher.embed(req.query) if dense else None
+    async def retrieve(self, req: RetrieveRequest, *, n: int | None = None, m: int | None = None,
+                       ef_search: int | None = None, rrf_k: int | None = None,
+                       keyword_op: str | None = None,
+                       stages: Stages | None = None) -> tuple[list[dict], bool]:
+        """Returns (results, cached). Keyword overrides and stages replace Settings/mode."""
+        if stages is None:
+            stages = Stages(keyword=req.mode != "dense", dense=req.mode != "keyword",
+                            fusion=req.mode == "hybrid", rerank=req.rerank)
+        key = (normalize(req.query), req.k, stages, n, m, ef_search, rrf_k, keyword_op)
+        if req.cache:
+            hit = self.cache.get(key)
+            if hit is not None:
+                return hit, True
+        qvec = await self.batcher.embed(req.query) if stages.dense else None
         results = await search(
-            self.pool, req.query, qvec=qvec,
-            stages=Stages(keyword=req.mode != "dense", dense=dense,
-                          fusion=req.mode == "hybrid", rerank=req.rerank),
-            k=req.k, n=self.s.candidates_n, m=self.s.rerank_m, ef_search=self.s.ef_search,
-            reranker=self.reranker,
+            self.pool, req.query, qvec=qvec, stages=stages, k=req.k,
+            n=self.s.candidates_n if n is None else n,
+            m=self.s.rerank_m if m is None else m,
+            ef_search=self.s.ef_search if ef_search is None else ef_search,
+            rrf_k=60 if rrf_k is None else rrf_k,
+            keyword_op=keyword_op or self.s.keyword_op, pipeline=self.s.search_pipeline,
+            reranker=self.reranker, rerank_executor=self.rerank_pool,
         )
-        self.cache.put(key, results)
-        return results
+        if req.cache:
+            self.cache.put(key, results)
+        return results, False
 
     def stats(self) -> dict:
         b = self.batcher
@@ -74,10 +96,16 @@ class RetrievalService:
 @router.post("/retrieve")
 async def retrieve(req: RetrieveRequest, request: Request):
     try:
-        results = await request.app.state.retrieval.retrieve(req)
+        results, cached = await request.app.state.retrieval.retrieve(req)
+    except (BatcherBusy, BatcherTimeout) as exc:
+        log.warning("retrieval shed: %r", exc)
+        raise HTTPException(503, "retrieval busy, retry shortly",
+                            headers={"Retry-After": "1"}) from exc
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"retrieval failed: {exc!r}") from exc
-    return {"query": req.query, "mode": req.mode, "rerank": req.rerank, "results": results}
+        log.exception("retrieval failed")
+        raise HTTPException(status_code=503, detail="retrieval unavailable") from exc
+    return {"query": req.query, "mode": req.mode, "rerank": req.rerank, "cached": cached,
+            "results": results}
 
 
 @router.get("/retrieve/stats")
