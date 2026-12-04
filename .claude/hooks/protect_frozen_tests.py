@@ -3,6 +3,7 @@
 Active only when the tag exists or CALLRECALL_FREEZE_FORCE=1 (there is no way to force it off).
 """
 
+import itertools
 import json
 import os
 import re
@@ -25,11 +26,13 @@ FROZEN_FILES = (
 WRITE_CMDS = {
     "rm", "mv", "cp", "tee", "truncate", "dd", "install", "remove-item", "set-content",
     "add-content", "out-file", "move-item", "copy-item", "rename-item", "new-item",
+    "del", "erase", "rmdir", "ri", "copy", "move", "ren", "sc", "ni",
 }
 GIT_WRITES = {"checkout", "restore", "rm", "mv", "reset", "stash", "apply", "merge", "rebase", "pull"}
+WRAPPERS = {"uv", "uvx", "run", "sudo", "env", "exec", "command", "xargs", "time", "nohup"}
 MSG_FLAGS = {"-m", "--message", "-F", "--file", "-am"}
 SEPARATORS = {";", "&&", "||", "|", "&"}
-TAG_FLAGS = {"-f", "--force", "-d", "--delete", "update-ref"}
+TAG_FLAGS = {"-f", "--force", "-d", "--delete"}
 
 
 def tag_exists() -> bool:
@@ -61,19 +64,53 @@ def _segments(cmd: str) -> list[list[str]]:
         tokens = list(lexer)
     except ValueError:
         tokens = text.split()
-    segments, skip = [[]], False
+    segments = [[]]
     for tok in tokens:
-        if skip:
-            skip = False
-            continue
-        if tok in MSG_FLAGS or tok.startswith("--message="):
-            skip = tok in MSG_FLAGS
-            continue
         if tok in SEPARATORS:
             segments.append([])
+        else:
+            segments[-1].append(tok)
+    return [_drop_git_messages(seg) for seg in segments]
+
+
+def _name(tok: str) -> str:
+    return tok.lower().rsplit("/", 1)[-1].removesuffix(".exe")
+
+
+def _command(seg: list[str]) -> tuple[str, list[str]]:
+    """The segment's real command and its args, skipping wrappers, env assignments and flags."""
+    for i, tok in enumerate(seg):
+        if _name(tok) in WRAPPERS or tok.startswith("-") or re.fullmatch(r"\w+=.*", tok):
             continue
-        segments[-1].append(tok)
-    return segments
+        return _name(tok), seg[i + 1 :]
+    return "", []
+
+
+def _git_sub(args: list[str]) -> tuple[str, list[str]]:
+    i = 0
+    while i < len(args):
+        if args[i] in ("-C", "-c"):
+            i += 2
+        elif args[i].startswith("-"):
+            i += 1
+        else:
+            return args[i].lower(), args[i + 1 :]
+    return "", []
+
+
+def _drop_git_messages(seg: list[str]) -> list[str]:
+    # Commit and tag messages are prose, not paths: ignore them, but only for git.
+    if _command(seg)[0] != "git":
+        return seg
+    out, skip = [], False
+    for tok in seg:
+        if skip:
+            skip = False
+        elif tok in MSG_FLAGS or tok.startswith("--message="):
+            skip = tok in MSG_FLAGS
+        else:
+            out.append(tok)
+    return out
 
 
 def _has_fragment(tok: str) -> bool:
@@ -81,25 +118,46 @@ def _has_fragment(tok: str) -> bool:
 
 
 def _write_op(seg: list[str]) -> bool:
-    names = [t.lower().rsplit("/", 1)[-1].removesuffix(".exe") for t in seg]
-    if any(n in WRITE_CMDS for n in names):
+    name, args = _command(seg)
+    if name in WRITE_CMDS:
         return True
-    if any(n in ("sed", "perl") for n in names) and any(re.match(r"-[a-z]*i", t) for t in seg):
-        return True
-    if "git" in names and any(n in GIT_WRITES for n in names):
-        return True
-    return any(n.startswith("python") for n in names) and "-c" in seg
+    if name in ("sed", "perl"):
+        return any(re.match(r"-[a-z]*i", t) or t.startswith("--in-place") for t in args)
+    if name == "git":
+        return _git_sub(args)[0] in GIT_WRITES
+    return name.startswith("python") and "-c" in args[:1]
 
 
 def _repair_form(seg: list[str]) -> bool:
-    if "git" not in seg:
+    name, args = _command(seg)
+    if name != "git":
         return False
-    if "checkout" in seg:
-        return "contract-v1" in seg and "--" in seg
-    if "restore" in seg:
-        return "--source=contract-v1" in seg or (
-            "--source" in seg and seg[seg.index("--source") + 1 : seg.index("--source") + 2]
-            == ["contract-v1"]
+    sub, rest = _git_sub(args)
+    if sub == "checkout":
+        return "contract-v1" in rest and "--" in rest
+    if sub == "restore":
+        return "--source=contract-v1" in rest or any(
+            a == "--source" and b == "contract-v1" for a, b in itertools.pairwise(rest)
+        )
+    return False
+
+
+def _tag_tamper(seg: list[str]) -> bool:
+    if not any("contract-v1" in t for t in seg):
+        return False
+    name, args = _command(seg)
+    if name != "git":
+        return _write_op(seg)  # e.g. rm .git/refs/tags/contract-v1
+    sub, rest = _git_sub(args)
+    flags = [t for t in rest if t.startswith("-")]
+    short_fd = any(re.fullmatch(r"-[A-Za-z]*[fd][A-Za-z]*", t) for t in flags)
+    if sub == "update-ref":
+        return True
+    if sub == "tag":
+        return short_fd or any(t in TAG_FLAGS for t in flags)
+    if sub in ("push", "fetch"):
+        return short_fd or any(t in TAG_FLAGS or t == "--mirror" for t in flags) or any(
+            t.startswith((":", "+")) for t in rest
         )
     return False
 
@@ -114,13 +172,9 @@ def _redirect_hits_frozen(seg: list[str]) -> bool:
 
 
 def frozen_command(cmd: str) -> str | None:
-    segments = _segments(cmd)
-    flat = [t for seg in segments for t in seg]
-    if any("contract-v1" in t for t in flat):
-        for t in flat:
-            if t in TAG_FLAGS or t.startswith(":") or re.fullmatch(r"-[A-Za-z]*[fd][A-Za-z]*", t):
-                return TAG_MSG
-    for seg in segments:
+    for seg in _segments(cmd):
+        if _tag_tamper(seg):
+            return TAG_MSG
         if _redirect_hits_frozen(seg):
             return MSG
         if any(_has_fragment(t) for t in seg) and _write_op(seg) and not _repair_form(seg):

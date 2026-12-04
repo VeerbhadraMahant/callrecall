@@ -83,3 +83,30 @@ def test_tag_tampering_blocked():
     assert _run(_cmd("git tag -a -f contract-v1")) == 2
     assert _run(_cmd("git update-ref refs/tags/contract-v1 HEAD")) == 2
     assert _run(_cmd("git push origin :contract-v1")) == 2
+    assert _run(_cmd("git push --delete origin contract-v1")) == 2
+    assert _run(_cmd("git -C . tag -fa contract-v1 HEAD")) == 2
+
+
+def test_arguments_are_not_commands():
+    # Only the command itself (after wrappers like `uv run`) decides whether it writes.
+    assert _run(_cmd("grep -rn rm tests/contract")) == 0
+    assert _run(_cmd("grep -rn install tests/contract")) == 0
+    assert _run(_cmd("uv run pytest tests/contract -k install")) == 0
+    assert _run(_cmd("uv run python -m pytest tests/contract -c x.ini")) == 0
+    assert _run(_cmd("git diff contract-v1 HEAD -d -- tests/contract")) == 0
+    assert _run(_cmd("git log --oneline contract-v1 -- tests/contract")) == 0
+    assert _run(_cmd("git tag -l contract-v1")) == 0
+
+
+def test_wrapped_and_long_option_writes_blocked():
+    assert _run(_cmd("sed --in-place s/a/b/ tests/contract/x.py")) == 2
+    assert _run(_cmd("rm -m tests/contract/x.py")) == 2
+    assert _run(_cmd("xargs rm tests/contract/x.py")) == 2
+    assert _run(_cmd("sudo rm tests/contract/x.py")) == 2
+    assert _run(_cmd('uv run python -c "open(\'tests/contract/x.py\', \'w\')"')) == 2
+    assert _run(_cmd("git -C . rm tests/contract/x.py")) == 2
+    assert _run(_cmd(r"del tests\contract\x.py", "PowerShell")) == 2
+
+
+def test_tag_file_removal_blocked():
+    assert _run(_cmd("rm .git/refs/tags/contract-v1")) == 2
