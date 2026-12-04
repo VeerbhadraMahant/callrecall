@@ -3,6 +3,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 
+from callrecall.api.retrieve import RetrievalService
+from callrecall.api.retrieve import router as retrieve_router
+from callrecall.config import Settings
 from callrecall.db import create_pool
 
 log = logging.getLogger(__name__)
@@ -11,11 +14,15 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.pool = await create_pool()
+    app.state.retrieval = RetrievalService(app.state.pool, Settings())
+    app.state.retrieval.warm()
     yield
+    await app.state.retrieval.close()
     await app.state.pool.close()
 
 
 app = FastAPI(title="CallRecall", lifespan=lifespan)
+app.include_router(retrieve_router)
 
 
 @app.get("/health")
