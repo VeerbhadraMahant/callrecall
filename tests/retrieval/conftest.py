@@ -31,6 +31,8 @@ DOCS = [
       "behind the building.")),
     ("kb/refills.md", "Refill policy",
      ("Prescription refill requests are processed within two business days by the pharmacy team.")),
+    ("kb/payment-plan.md", "Payment plan",
+     "The patient agreed to a revised payment plan with monthly installments."),
 ]
 
 

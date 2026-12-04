@@ -156,7 +156,7 @@ async def history(pool: AsyncConnectionPool, patient_id: str, key: str) -> list[
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             f"select {_COLS} from memory_entries where patient_id = %s and key = %s "
-            "order by created_at, id",
+            "order by id",  # created_at is txn start; ids are allocated after the advisory lock
             (patient_id, key),
         )
         return await cur.fetchall()
