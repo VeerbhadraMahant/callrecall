@@ -4,7 +4,12 @@ import threading
 import numpy as np
 import pytest
 
-from callrecall.retrieval.batcher import QueryBatcher
+from callrecall.retrieval.batcher import (
+    BatcherBusy,
+    BatcherClosed,
+    BatcherTimeout,
+    QueryBatcher,
+)
 from callrecall.retrieval.cache import LRUCache, normalize
 from callrecall.retrieval.search import rrf
 
@@ -68,6 +73,84 @@ async def test_batcher_error_reaches_callers_and_worker_survives():
     with pytest.raises(RuntimeError):
         await b.embed("bad")
     assert (await b.embed("ok")).shape == (2,)
+    await b.close()
+
+
+async def test_batcher_wrong_row_count_fails_callers_and_worker_survives():
+    class Short(FakeEmbedder):
+        def embed_queries(self, texts):
+            out = super().embed_queries(texts)
+            return out[:-1] if "short" in texts else out
+
+    b = QueryBatcher(Short(), max_wait_ms=1)
+    with pytest.raises(RuntimeError):
+        await b.embed("short")
+    assert (await b.embed("ok")).shape == (2,)
+    await b.close()
+
+
+async def test_batcher_restarts_dead_worker():
+    b = QueryBatcher(FakeEmbedder(), max_wait_ms=1)
+    await b.embed("x")
+    b._task.cancel()
+    await asyncio.gather(b._task, return_exceptions=True)
+    assert (await b.embed("y")).shape == (2,)
+    await b.close()
+
+
+async def test_batcher_close_fails_queued_and_inflight():
+    started = threading.Event()
+    release = threading.Event()
+
+    class Slow(FakeEmbedder):
+        def embed_queries(self, texts):
+            started.set()
+            release.wait(5)
+            return super().embed_queries(texts)
+
+    b = QueryBatcher(Slow(), max_size=1, max_wait_ms=1)
+    tasks = [asyncio.create_task(b.embed(f"q{i}")) for i in range(5)]
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    await b.close()
+    release.set()
+    for r in await asyncio.gather(*tasks, return_exceptions=True):
+        assert isinstance(r, BatcherClosed)
+
+
+async def test_batcher_full_queue_rejects():
+    release = threading.Event()
+
+    class Slow(FakeEmbedder):
+        def embed_queries(self, texts):
+            release.wait(5)
+            return super().embed_queries(texts)
+
+    b = QueryBatcher(Slow(), max_size=1, max_wait_ms=1, queue_max=2)
+    first = asyncio.create_task(b.embed("a"))
+    await asyncio.sleep(0.1)  # worker now holds "a" in flight
+    queued = [asyncio.create_task(b.embed(f"q{i}")) for i in range(2)]
+    await asyncio.sleep(0.05)
+    with pytest.raises(BatcherBusy):
+        await b.embed("overflow")
+    release.set()
+    await asyncio.gather(first, *queued)
+    await b.close()
+
+
+async def test_batcher_timeout():
+    release = threading.Event()
+
+    class Slow(FakeEmbedder):
+        def embed_queries(self, texts):
+            release.wait(5)
+            return super().embed_queries(texts)
+
+    b = QueryBatcher(Slow(), max_wait_ms=1, timeout_s=0.1)
+    with pytest.raises(BatcherTimeout):
+        await b.embed("slow")
+    release.set()
+    assert (await b.embed("fast")).shape == (2,)
     await b.close()
 
 

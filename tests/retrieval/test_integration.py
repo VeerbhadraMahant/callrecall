@@ -55,6 +55,23 @@ async def test_semantic_query(pool, embedder):
     assert res[0]["title"] == "Clinic hours"
 
 
+async def test_keyword_or_mode_survives_filler_words(pool):
+    q = "uh metformin with meals"
+    kw = Stages(dense=False, fusion=False)
+    assert await search(pool, q, stages=kw, keyword_op="and") == []
+    res = await search(pool, q, stages=kw, keyword_op="or")
+    assert res[0]["source_path"] == "kb/metformin.md"
+    assert await search(pool, "the of", stages=kw) == []  # empty tsquery matches nothing
+
+
+async def test_per_call_overrides(pool, embedder):
+    q = "refill"
+    qvec = embedder.embed_queries([q])[0]
+    res = await search(pool, q, qvec=qvec, k=10, n=2, ef_search=8, rrf_k=1)
+    assert 0 < len(res) <= 4  # n=2 per stage caps the fused candidate set
+    assert res[0]["rrf_score"] <= 2 / 2  # rrf_k=1 gives at most 1/2 per stage
+
+
 async def test_invalid_stage_combos(pool, embedder):
     with pytest.raises(ValueError):
         await top(pool, embedder, "x", Stages(fusion=False))
@@ -70,15 +87,17 @@ async def test_api_retrieve_and_stats(pool, embedder):
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
         body = {"query": "Procedure code 45378", "k": 2}
         r = await c.post("/retrieve", json=body)
-        assert r.status_code == 200
+        assert r.status_code == 200 and r.json()["cached"] is False
         assert r.json()["results"][0]["source_path"] == "kb/billing-colonoscopy.md"
         assert len(r.json()["results"]) == 2
         r2 = await c.post("/retrieve", json={**body, "query": "  procedure CODE 45378 "})
-        assert r2.json()["results"] == r.json()["results"]
+        assert r2.json()["results"] == r.json()["results"] and r2.json()["cached"] is True
+        r_nc = await c.post("/retrieve", json={**body, "cache": False})
+        assert r_nc.json()["cached"] is False
         r3 = await c.post("/retrieve", json={**body, "mode": "keyword"})
         assert r3.json()["results"][0]["dense_rank"] is None
         stats = (await c.get("/retrieve/stats")).json()
         assert stats["cache"]["hits"] == 1 and stats["cache"]["misses"] == 2
-        assert stats["batcher"]["requests"] == 1
+        assert stats["batcher"]["requests"] == 2
         assert (await c.post("/retrieve", json={"query": "", "k": 2})).status_code == 422
     await app.state.retrieval.close()

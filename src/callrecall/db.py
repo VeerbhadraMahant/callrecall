@@ -16,7 +16,7 @@ async def create_pool(database_url: str | None = None) -> AsyncConnectionPool:
         max_size=s.pool_max_size,
         timeout=s.pool_timeout,
         configure=_configure,
-        check=AsyncConnectionPool.check_connection,
+        # no check=: it adds a ping per checkout; the pool discards a connection returned broken
         open=False,
     )
     # wait=False: the app starts even when the DB is down or not yet migrated

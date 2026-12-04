@@ -1,4 +1,5 @@
 import threading
+import time
 from typing import Protocol
 
 import numpy as np
@@ -24,23 +25,46 @@ def _device() -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-class BgeEmbedder:
-    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", batch_size: int = 256):
-        self.model_name = model_name
-        self.batch_size = batch_size
+class _LazyModel:
+    """Thread-safe lazy load. A failed load is remembered for backoff_s, so requests fail fast
+    instead of retrying a slow download on every call."""
+
+    backoff_s = 30.0
+
+    def __init__(self):
         self._model = None
         self._lock = threading.Lock()
+        self._failed_until = 0.0
+
+    def _build(self):
+        raise NotImplementedError
 
     def load(self):
         with self._lock:
             if self._model is None:
-                from sentence_transformers import SentenceTransformer
-
-                model = SentenceTransformer(self.model_name, device=_device())
-                if model.device.type == "cuda":
-                    model.half()
-                self._model = model
+                if time.monotonic() < self._failed_until:
+                    raise RuntimeError("model load failed recently; backing off")
+                try:
+                    self._model = self._build()
+                except Exception:
+                    self._failed_until = time.monotonic() + self.backoff_s
+                    raise
         return self._model
+
+
+class BgeEmbedder(_LazyModel):
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", batch_size: int = 256):
+        super().__init__()
+        self.model_name = model_name
+        self.batch_size = batch_size
+
+    def _build(self):
+        from sentence_transformers import SentenceTransformer
+
+        model = SentenceTransformer(self.model_name, device=_device())
+        if model.device.type == "cuda":
+            model.half()
+        return model
 
     def _encode(self, texts: list[str]) -> np.ndarray:
         out = self.load().encode(
@@ -56,19 +80,15 @@ class BgeEmbedder:
         return self._encode(texts)
 
 
-class CrossEncoderReranker:
+class CrossEncoderReranker(_LazyModel):
     def __init__(self, model_name: str = "BAAI/bge-reranker-base"):
+        super().__init__()
         self.model_name = model_name
-        self._model = None
-        self._lock = threading.Lock()
 
-    def load(self):
-        with self._lock:
-            if self._model is None:
-                from sentence_transformers import CrossEncoder
+    def _build(self):
+        from sentence_transformers import CrossEncoder
 
-                self._model = CrossEncoder(self.model_name, device=_device())
-        return self._model
+        return CrossEncoder(self.model_name, device=_device())
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         scores = self.load().predict([(query, t) for t in texts], show_progress_bar=False)

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,3 +22,7 @@ class Settings(BaseSettings):
     rerank_m: int = 20
     ef_search: int = 64
     warmup: bool = True
+    warmup_rerank: bool = False
+    keyword_op: Literal["or", "and"] = "or"
+    batch_queue_max: int = 4096
+    batch_timeout_s: float = 10.0
