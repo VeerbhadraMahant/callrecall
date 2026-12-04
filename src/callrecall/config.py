@@ -1,3 +1,4 @@
+import sys
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,3 +27,6 @@ class Settings(BaseSettings):
     keyword_op: Literal["or", "and"] = "or"
     batch_queue_max: int = 4096
     batch_timeout_s: float = 10.0
+    # libpq pipeline mode measured ~90 ms slower per query on Windows/Docker loopback (about
+    # 5 ms without it); the pipelined path is the intended one on Linux. Verify on target.
+    search_pipeline: bool = sys.platform != "win32"

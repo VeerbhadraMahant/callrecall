@@ -23,9 +23,9 @@ async def pool(retrieval_db_url):
     await p.close()
 
 
-async def top(pool, embedder, query, stages=None, k=3):
+async def top(pool, embedder, query, stages=None, k=3, **kw):
     qvec = embedder.embed_queries([query])[0]
-    return await search(pool, query, qvec=qvec, stages=stages or Stages(), k=k)
+    return await search(pool, query, qvec=qvec, stages=stages or Stages(), k=k, **kw)
 
 
 async def test_exact_code_match(pool, embedder):
@@ -70,6 +70,12 @@ async def test_per_call_overrides(pool, embedder):
     res = await search(pool, q, qvec=qvec, k=10, n=2, ef_search=8, rrf_k=1)
     assert 0 < len(res) <= 4  # n=2 per stage caps the fused candidate set
     assert res[0]["rrf_score"] <= 2 / 2  # rrf_k=1 gives at most 1/2 per stage
+
+
+@pytest.mark.parametrize("pipeline", [True, False])
+async def test_pipeline_and_plain_paths_agree(pool, embedder, pipeline):
+    res = await top(pool, embedder, "45378", pipeline=pipeline)
+    assert res[0]["source_path"] == "kb/billing-colonoscopy.md"
 
 
 async def test_invalid_stage_combos(pool, embedder):

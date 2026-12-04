@@ -79,7 +79,7 @@ class RetrievalService:
             m=self.s.rerank_m if m is None else m,
             ef_search=self.s.ef_search if ef_search is None else ef_search,
             rrf_k=60 if rrf_k is None else rrf_k,
-            keyword_op=keyword_op or self.s.keyword_op,
+            keyword_op=keyword_op or self.s.keyword_op, pipeline=self.s.search_pipeline,
             reranker=self.reranker, rerank_executor=self.rerank_pool,
         )
         if req.cache:

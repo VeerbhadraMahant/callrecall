@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import Executor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -64,9 +65,10 @@ def _defaults() -> Settings:
     return Settings()
 
 
-async def _fetch_candidates(pool, query, qvec, stages, n, ef_search, keyword_op):
-    """One connection, one transaction, pipelined: at most 2 round trips."""
-    async with pool.connection() as conn, conn.pipeline(), conn.transaction():
+async def _fetch_candidates(pool, query, qvec, stages, n, ef_search, keyword_op, pipeline):
+    """One connection, one transaction; pipelined it is at most 2 round trips."""
+    async with (pool.connection() as conn, conn.pipeline() if pipeline else nullcontext(),
+                conn.transaction()):
         if stages.dense:
             # Transaction-local, so pooled connections never leak it. Must be >= n or the
             # HNSW scan returns fewer than n rows.
@@ -89,6 +91,7 @@ async def search(
     ef_search: int | None = None,
     rrf_k: int = 60,
     keyword_op: str | None = None,
+    pipeline: bool | None = None,
     reranker: Reranker | None = None,
     rerank_executor: Executor | None = None,
 ) -> list[dict]:
@@ -98,6 +101,7 @@ async def search(
     m = d.rerank_m if m is None else m
     ef_search = d.ef_search if ef_search is None else ef_search
     keyword_op = keyword_op or d.keyword_op
+    pipeline = d.search_pipeline if pipeline is None else pipeline
     if keyword_op not in KEYWORD_SQL:
         raise ValueError("keyword_op must be 'or' or 'and'")
     if not (stages.keyword or stages.dense):
@@ -110,7 +114,7 @@ async def search(
         raise ValueError("fusion=False is only defined when a single stage is enabled")
 
     kw_rows, dn_rows = await _fetch_candidates(
-        pool, query, qvec, stages, n, ef_search, keyword_op)
+        pool, query, qvec, stages, n, ef_search, keyword_op, pipeline)
     rows = {r[0]: r for r in dn_rows} | {r[0]: r for r in kw_rows}
     kw_run = [(r[0], float(r[1])) for r in kw_rows]
     dn_run = [(r[0], float(r[1])) for r in dn_rows]
