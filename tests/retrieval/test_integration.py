@@ -1,8 +1,11 @@
+import asyncio
+import time
+
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from callrecall.api.retrieve import RetrievalService
+from callrecall.api.retrieve import RetrievalService, RetrieveRequest
 from callrecall.api.retrieve import router as retrieve_router
 from callrecall.config import Settings
 from callrecall.db import create_pool
@@ -12,7 +15,9 @@ from callrecall.retrieval.search import Stages, search
 
 @pytest.fixture(scope="module")
 def embedder():
-    return BgeEmbedder()
+    e = BgeEmbedder()
+    e.load()  # tests that are not about cold start must not hit the warming-up gate
+    return e
 
 
 @pytest.fixture
@@ -72,10 +77,96 @@ async def test_per_call_overrides(pool, embedder):
     assert res[0]["rrf_score"] <= 2 / 2  # rrf_k=1 gives at most 1/2 per stage
 
 
-@pytest.mark.parametrize("pipeline", [True, False])
-async def test_pipeline_and_plain_paths_agree(pool, embedder, pipeline):
-    res = await top(pool, embedder, "45378", pipeline=pipeline)
-    assert res[0]["source_path"] == "kb/billing-colonoscopy.md"
+async def test_pipeline_and_plain_paths_agree(pool, embedder):
+    for q in ("45378", "uh metformin with meals", "where can I park when I visit",
+              "prescription refill pharmacy"):
+        a = await top(pool, embedder, q, k=6, pipeline=True)
+        b = await top(pool, embedder, q, k=6, pipeline=False)
+        assert [(r["chunk_id"], r["score"]) for r in a] == [(r["chunk_id"], r["score"]) for r in b]
+        assert len(a) > 1
+
+
+async def test_or_keyword_not_double_stemmed(pool):
+    # 'agreed' -> 'agre'; stemming that lexeme again gives 'agr', which matches nothing
+    kw = Stages(dense=False, fusion=False)
+    res = await search(pool, "uh agreed payment", stages=kw, keyword_op="or")
+    assert res[0]["source_path"] == "kb/payment-plan.md"
+    res = await search(pool, "agreed", stages=kw, keyword_op="or")
+    assert [r["source_path"] for r in res] == ["kb/payment-plan.md"]
+
+
+async def test_content_sha256_not_in_result_metadata(pool):
+    async with pool.connection() as conn:
+        await conn.execute(
+            "update documents set metadata = '{\"content_sha256\": \"x\", \"tag\": \"t\"}' "
+            "where source_path = 'kb/metformin.md'")
+    try:
+        res = await search(pool, "metformin", stages=Stages(dense=False, fusion=False))
+        assert res[0]["metadata"]["tag"] == "t" and "content_sha256" not in res[0]["metadata"]
+    finally:
+        async with pool.connection() as conn:
+            await conn.execute(
+                "update documents set metadata = '{}' where source_path = 'kb/metformin.md'")
+
+
+@pytest.mark.parametrize("kw", [
+    {"n": 0}, {"n": 1001}, {"m": 0}, {"ef_search": 0}, {"ef_search": 1001}, {"k": 0}])
+async def test_search_bounds(pool, kw):
+    with pytest.raises(ValueError):
+        await search(pool, "metformin", stages=Stages(dense=False, fusion=False), **kw)
+
+
+async def test_search_uses_passed_settings(pool):
+    res = await search(pool, "the clinic parking building", k=5,
+                       stages=Stages(dense=False, fusion=False), settings=Settings(candidates_n=1))
+    assert len(res) == 1
+
+
+async def test_cache_hits_are_isolated_from_caller_mutation(pool, embedder):
+    svc = RetrievalService(pool, Settings(warmup=False), embedder=embedder)
+    req = RetrieveRequest(query="Procedure code 45378", k=2)
+    first, _ = await svc.retrieve(req)
+    first[0]["text"] = "mutated"
+    first[0]["metadata"]["x"] = 1
+    second, cached = await svc.retrieve(req)
+    assert cached and second[0]["text"] != "mutated" and "x" not in second[0]["metadata"]
+    second[0]["metadata"]["y"] = 1
+    third, _ = await svc.retrieve(req)
+    assert "y" not in third[0]["metadata"]
+    await svc.close()
+
+
+async def test_cold_start_fast_503_then_ready(pool, embedder):
+    class SlowLoad:
+        loaded = False
+
+        def load(self):
+            time.sleep(0.5)
+            self.loaded = True
+
+        def embed_queries(self, texts):
+            return embedder.embed_queries(texts)
+
+    slow = SlowLoad()
+    app = FastAPI()
+    app.include_router(retrieve_router)
+    app.state.retrieval = RetrievalService(pool, Settings(warmup=False), embedder=slow)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        t0 = time.monotonic()
+        r = await c.post("/retrieve", json={"query": "metformin"})
+        assert r.status_code == 503 and r.json()["detail"] == "warming up"
+        assert r.headers["retry-after"] == "2" and time.monotonic() - t0 < 0.4
+        assert (await c.get("/retrieve/stats")).json()["ready"]["embedder"] is False
+        kw = await c.post("/retrieve", json={"query": "metformin", "mode": "keyword"})
+        assert kw.status_code == 200  # keyword mode needs no model
+        for _ in range(40):
+            await asyncio.sleep(0.1)
+            if (await c.get("/retrieve/stats")).json()["ready"]["embedder"]:
+                break
+        r = await c.post("/retrieve", json={"query": "metformin"})
+        assert r.status_code == 200
+    await app.state.retrieval.close()
 
 
 async def test_invalid_stage_combos(pool, embedder):

@@ -36,6 +36,10 @@ class _LazyModel:
         self._lock = threading.Lock()
         self._failed_until = 0.0
 
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
     def _build(self):
         raise NotImplementedError
 

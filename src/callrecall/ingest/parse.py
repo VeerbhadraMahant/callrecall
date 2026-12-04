@@ -65,6 +65,10 @@ def split_words(words: list[str]) -> list[list[str]]:
     return [words[i * (size - OVERLAP): i * (size - OVERLAP) + size] for i in range(n)]
 
 
+# Bump whenever chunking logic changes, so existing documents are re-chunked on next ingest.
+CHUNKER_VERSION = 1
+
+
 def chunk_document(path: Path, rel_path: str) -> tuple[dict, list[dict]]:
     """Return (document row, chunk rows) for one file; chunks have ord, text and metadata."""
     try:
@@ -78,7 +82,7 @@ def chunk_document(path: Path, rel_path: str) -> tuple[dict, list[dict]]:
         raise IngestError(f"{rel_path}: missing doc_type in front matter or metadata")
     # the hash covers everything that decides the chunks, so a change to any of it re-ingests
     digest = hashlib.sha256(
-        json.dumps([title, meta, sections, MAX_WORDS, OVERLAP], sort_keys=True).encode()
+        json.dumps([title, meta, sections, MAX_WORDS, OVERLAP, CHUNKER_VERSION], sort_keys=True).encode()
     ).hexdigest()
     doc = {"source_path": rel_path, "doc_type": meta["doc_type"], "title": title,
            "metadata": {**meta, "content_sha256": digest}}

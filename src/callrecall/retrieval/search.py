@@ -2,27 +2,36 @@ import asyncio
 from concurrent.futures import Executor
 from contextlib import nullcontext
 from dataclasses import dataclass
-from functools import lru_cache
 
 from callrecall.config import Settings
 from callrecall.retrieval.embed import Reranker
 
 _KW_QUERY = {
     "and": "plainto_tsquery('english', %s)",
-    # OR over the same lexemes plainto_tsquery produces; an empty query matches nothing
-    "or": "to_tsquery('english', replace(plainto_tsquery('english', %s)::text, ' & ', ' | '))",
+    # OR over the lexemes plainto_tsquery produces; the bare ::tsquery cast does not stem them
+    # a second time. An empty query matches nothing.
+    "or": "replace(plainto_tsquery('english', %s)::text, ' & ', ' | ')::tsquery",
 }
+
+# Rank ids first and join for detail after the limit, so wide rows are never carried.
+_DETAIL = """
+select c.id, top.score, c.document_id, d.source_path, d.title, d.doc_type, c.ord,
+       (d.metadata - 'content_sha256') || c.metadata as metadata, c.text
+from top join chunks c on c.id = top.id join documents d on d.id = c.document_id
+order by top.score desc, c.id
+"""
 
 KEYWORD_SQL = {
     op: f"""
-select c.id, ts_rank_cd(c.tsv, q.q) as score, c.document_id, d.source_path, d.title,
-       d.doc_type, c.ord, d.metadata || c.metadata as metadata, c.text
-from chunks c join documents d on d.id = c.document_id,
-     (select {expr} as q) q
-where c.tsv @@ q.q
-order by score desc, c.id
-limit %s
-"""
+with q as (select {expr} as q),
+top as (
+    select c.id, ts_rank_cd(c.tsv, q.q) as score
+    from chunks c, q
+    where c.tsv @@ q.q
+    order by score desc, c.id
+    limit %s
+)
+{_DETAIL}"""
     for op, expr in _KW_QUERY.items()
 }
 
@@ -33,12 +42,7 @@ with top as (
     where embedding is not null
     order by embedding <=> %s
     limit %s
-)
-select c.id, top.score, c.document_id, d.source_path, d.title, d.doc_type, c.ord,
-       d.metadata || c.metadata as metadata, c.text
-from top join chunks c on c.id = top.id join documents d on d.id = c.document_id
-order by top.score desc, c.id
-"""
+)"""+_DETAIL
 
 
 @dataclass(frozen=True)
@@ -60,9 +64,14 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
     return sorted(scores.items(), key=lambda kv: -kv[1])  # stable: ties keep first-seen order
 
 
-@lru_cache(maxsize=1)
-def _defaults() -> Settings:
-    return Settings()
+_fallback: Settings | None = None
+
+
+def _fallback_settings() -> Settings:
+    global _fallback
+    if _fallback is None:
+        _fallback = Settings()
+    return _fallback
 
 
 async def _fetch_candidates(pool, query, qvec, stages, n, ef_search, keyword_op, pipeline):
@@ -94,14 +103,25 @@ async def search(
     pipeline: bool | None = None,
     reranker: Reranker | None = None,
     rerank_executor: Executor | None = None,
+    settings: Settings | None = None,
 ) -> list[dict]:
-    """n, m, ef_search and keyword_op default to Settings; every one is a per-call override."""
-    d = _defaults()
+    """n, m, ef_search, keyword_op and pipeline default to `settings` (else a module-level
+    Settings, created on first use); every one is a per-call override. The effective ef_search
+    is raised to n when lower."""
+    d = settings or _fallback_settings()
     n = d.candidates_n if n is None else n
     m = d.rerank_m if m is None else m
     ef_search = d.ef_search if ef_search is None else ef_search
     keyword_op = keyword_op or d.keyword_op
     pipeline = d.search_pipeline if pipeline is None else pipeline
+    if not 1 <= n <= 1000:
+        raise ValueError("n must be between 1 and 1000")
+    if m < 1:
+        raise ValueError("m must be >= 1")
+    if not 1 <= ef_search <= 1000:  # pgvector caps hnsw.ef_search at 1000
+        raise ValueError("ef_search must be between 1 and 1000")
+    if k < 1:
+        raise ValueError("k must be >= 1")
     if keyword_op not in KEYWORD_SQL:
         raise ValueError("keyword_op must be 'or' or 'and'")
     if not (stages.keyword or stages.dense):

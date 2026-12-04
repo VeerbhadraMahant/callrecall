@@ -35,6 +35,7 @@ class QueryBatcher:
         self._queue: asyncio.Queue | None = None
         self._task: asyncio.Task | None = None
         self._inflight: list = []
+        self._closed = False
 
     def start(self) -> None:
         if self._queue is None:
@@ -49,6 +50,7 @@ class QueryBatcher:
                 fut.set_exception(exc)
 
     async def close(self) -> None:
+        self._closed = True
         pending = list(self._inflight)  # read before cancel: the worker clears it on exit
         if self._task:
             self._task.cancel()
@@ -59,6 +61,8 @@ class QueryBatcher:
         self._fail(pending, BatcherClosed("batcher closed"))
 
     async def embed(self, text: str) -> np.ndarray:
+        if self._closed:
+            raise BatcherClosed("batcher closed")
         self.start()
         fut = asyncio.get_running_loop().create_future()
         try:
@@ -66,8 +70,11 @@ class QueryBatcher:
         except asyncio.QueueFull:
             raise BatcherBusy("embedding queue full") from None
         try:
-            return await asyncio.wait_for(fut, self.timeout_s)  # cancels fut on timeout
+            async with asyncio.timeout(self.timeout_s) as cm:  # scoped to our own wait only
+                return await fut
         except TimeoutError:
+            if not cm.expired():
+                raise  # the embedder's own TimeoutError: a model error, not a queue timeout
             raise BatcherTimeout("embedding timed out") from None
 
     async def _run(self) -> None:

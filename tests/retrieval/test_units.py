@@ -154,6 +154,38 @@ async def test_batcher_timeout():
     await b.close()
 
 
+async def test_batcher_embed_after_close_raises():
+    b = QueryBatcher(FakeEmbedder())
+    await b.embed("x")
+    await b.close()
+    with pytest.raises(BatcherClosed):
+        await b.embed("y")
+    assert b._task is None
+
+
+async def test_embedder_timeout_error_is_a_model_error_not_batcher_timeout():
+    class Boom(FakeEmbedder):
+        def embed_queries(self, texts):
+            raise TimeoutError("model hung")
+
+    b = QueryBatcher(Boom(), max_wait_ms=1, timeout_s=5)
+    with pytest.raises(TimeoutError) as ei:
+        await b.embed("x")
+    assert not isinstance(ei.value, BatcherTimeout) and "model hung" in str(ei.value)
+    await b.close()
+
+
+def test_cache_returns_isolated_copies():
+    c = LRUCache(2)
+    v = [{"a": {"b": 1}}]
+    c.put("k", v)
+    v[0]["a"]["b"] = 2
+    got = c.get("k")
+    assert got == [{"a": {"b": 1}}]
+    got[0]["a"]["b"] = 3
+    assert c.get("k") == [{"a": {"b": 1}}]
+
+
 def test_cache_lru_eviction_and_counters():
     c = LRUCache(2)
     assert c.get("a") is None

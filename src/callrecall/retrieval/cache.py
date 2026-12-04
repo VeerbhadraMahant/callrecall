@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from copy import deepcopy
 
 
 def normalize(query: str) -> str:
@@ -6,7 +7,7 @@ def normalize(query: str) -> str:
 
 
 class LRUCache:
-    """In-process LRU. maxsize 0 disables it. Not invalidated on data change: restart or clear()."""
+    """In-process LRU; stores and returns deep copies. maxsize 0 disables it. Not invalidated on data change: restart or clear()."""
 
     def __init__(self, maxsize: int):
         self.maxsize = maxsize
@@ -18,14 +19,14 @@ class LRUCache:
         if key in self._d:
             self._d.move_to_end(key)
             self.hits += 1
-            return self._d[key]
+            return deepcopy(self._d[key])  # callers may mutate what they get back
         self.misses += 1
         return None
 
     def put(self, key, value) -> None:
         if self.maxsize <= 0:
             return
-        self._d[key] = value
+        self._d[key] = deepcopy(value)
         self._d.move_to_end(key)
         while len(self._d) > self.maxsize:
             self._d.popitem(last=False)
