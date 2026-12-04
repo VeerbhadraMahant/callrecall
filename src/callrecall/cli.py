@@ -1,35 +1,72 @@
 import argparse
-from pathlib import Path
+import hashlib
+import sys
+from importlib import resources
 
 import psycopg
 
 from callrecall.config import Settings
 
-MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "db" / "migrations"
+LOCK_ID = 727_352_001  # arbitrary constant; serializes concurrent `migrate` runs
 
 
 def migrate(database_url: str | None = None) -> list[str]:
     """Apply pending migrations in filename order; return the files applied."""
+    files = sorted(
+        (f for f in resources.files("callrecall").joinpath("migrations").iterdir()
+         if f.name.endswith(".sql")),
+        key=lambda f: f.name,
+    )
+    if not files:
+        raise RuntimeError("no migration files found in callrecall/migrations")
     applied = []
     with psycopg.connect(database_url or Settings().database_url, autocommit=True) as conn:
+        conn.execute("select pg_advisory_lock(%s)", (LOCK_ID,))  # released on close
         conn.execute(
             "create table if not exists schema_migrations ("
             "filename text primary key, applied_at timestamptz default now())"
         )
-        done = {r[0] for r in conn.execute("select filename from schema_migrations")}
-        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            if path.name in done:
+        conn.execute("alter table schema_migrations add column if not exists sha256 text")
+        done = dict(conn.execute("select filename, sha256 from schema_migrations"))
+        for f in files:
+            sql = f.read_text(encoding="utf-8")
+            digest = hashlib.sha256(sql.replace("\r\n", "\n").encode()).hexdigest()
+            if f.name in done:
+                if done[f.name] not in (None, digest):
+                    raise RuntimeError(f"applied migration {f.name} was modified")
                 continue
             with conn.transaction():
-                conn.execute(path.read_text(encoding="utf-8"))
-                conn.execute("insert into schema_migrations (filename) values (%s)", (path.name,))
-            applied.append(path.name)
+                conn.execute(sql)
+                conn.execute(
+                    "insert into schema_migrations (filename, sha256) values (%s, %s)",
+                    (f.name, digest),
+                )
+            applied.append(f.name)
     return applied
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="callrecall")
-    parser.add_subparsers(dest="cmd", required=True).add_parser("migrate")
-    parser.parse_args()
-    applied = migrate()
-    print(f"applied: {', '.join(applied)}" if applied else "no pending migrations")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("migrate")
+    serve = sub.add_parser("serve")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--workers", type=int, default=1)
+    args = parser.parse_args()
+    if args.cmd == "migrate":
+        try:
+            applied = migrate()
+        except (psycopg.Error, RuntimeError, OSError) as exc:
+            sys.exit(f"migrate failed: {exc}")
+        print(f"applied: {', '.join(applied)}" if applied else "no pending migrations")
+    else:
+        import uvicorn
+
+        uvicorn.run(
+            "callrecall.api.app:app",
+            host=args.host,
+            port=args.port,
+            workers=args.workers,
+            loop="callrecall.loop:loop_factory",
+        )

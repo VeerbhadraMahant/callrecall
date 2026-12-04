@@ -6,6 +6,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-data/generated/
-models/
+/data/generated/
+/models/
 *.log

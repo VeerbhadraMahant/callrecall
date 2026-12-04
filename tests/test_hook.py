@@ -1,0 +1,68 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOK = ROOT / ".claude" / "hooks" / "protect_frozen_tests.py"
+
+
+def _run(payload, force=True, project=ROOT):
+    env = {k: v for k, v in os.environ.items() if k != "CALLRECALL_FREEZE_FORCE"}
+    env["CLAUDE_PROJECT_DIR"] = str(project)
+    if force:
+        env["CALLRECALL_FREEZE_FORCE"] = "1"
+    data = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(
+        [sys.executable, str(HOOK)], input=data, env=env, capture_output=True, text=True,
+        check=False,
+    ).returncode
+
+
+def _edit(path):
+    return {"tool_name": "Edit", "tool_input": {"file_path": path}}
+
+
+def _cmd(cmd, tool="Bash"):
+    return {"tool_name": tool, "tool_input": {"command": cmd}}
+
+
+def test_edit_in_contract_blocked_both_slash_styles():
+    assert _run(_edit(str(ROOT / "tests" / "contract" / "x.py"))) == 2
+    assert _run(_edit(str(ROOT).replace("\\", "/") + "/tests/contract/x.py")) == 2
+    win = str(ROOT).replace("/", "\\") + "\\tests\\contract\\x.py"
+    assert _run(_edit(win)) == 2
+
+
+def test_edit_in_src_allowed():
+    assert _run(_edit(str(ROOT / "src" / "callrecall" / "db.py"))) == 0
+
+
+def test_bash_rm_blocked():
+    assert _run(_cmd("rm tests/contract/x.py")) == 2
+
+
+def test_powershell_remove_item_blocked():
+    assert _run(_cmd(r"Remove-Item tests\contract\x.py", "PowerShell")) == 2
+
+
+def test_readonly_command_allowed():
+    assert _run(_cmd("uv run pytest tests/contract 2>&1 | tail")) == 0
+
+
+def test_redirect_into_frozen_blocked():
+    assert _run(_cmd("echo hi > tests/contract/x.py")) == 2
+
+
+def test_tag_delete_blocked():
+    assert _run(_cmd("git tag -d contract-v1")) == 2
+
+
+def test_garbage_stdin_blocked():
+    assert _run("not json") == 2
+
+
+def test_inactive_without_force_or_tag(tmp_path):
+    path = str(tmp_path / "tests" / "contract" / "x.py")
+    assert _run(_edit(path), force=False, project=tmp_path) == 0

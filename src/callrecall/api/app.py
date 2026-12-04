@@ -1,8 +1,11 @@
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 from callrecall.db import create_pool
+
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -16,10 +19,11 @@ app = FastAPI(title="CallRecall", lifespan=lifespan)
 
 
 @app.get("/health")
-async def health():
+async def health(request: Request):
     try:
-        async with app.state.pool.connection() as conn:
+        async with request.app.state.pool.connection(timeout=2) as conn:
             await conn.execute("select 1")
     except Exception as exc:
+        log.exception("health check failed")
         raise HTTPException(status_code=503, detail="db unreachable") from exc
     return {"status": "ok", "db": True}

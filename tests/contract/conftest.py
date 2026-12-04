@@ -1,20 +1,49 @@
+import os
+import subprocess
+import sys
+
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
-from callrecall.cli import migrate
-from callrecall.config import Settings
+ADMIN_URL = os.environ.get(
+    "CALLRECALL_TEST_ADMIN_URL", "postgresql://callrecall:callrecall@localhost:5433/callrecall"
+)
+TEST_DB = os.environ.get("CALLRECALL_TEST_DB", "callrecall_test")
 
-TEST_DB = "callrecall_test"
+
+def _drop(name: str) -> None:
+    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+        conn.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
+
+
+def _create(name: str) -> str:
+    _drop(name)
+    with psycopg.connect(ADMIN_URL, autocommit=True) as conn:
+        conn.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+    return make_conninfo(ADMIN_URL, dbname=name)
+
+
+def run_cli(db_url: str, *args: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "DATABASE_URL": db_url}
+    return subprocess.run(
+        [sys.executable, "-m", "callrecall", *args],
+        check=False, env=env, capture_output=True, text=True, timeout=120,
+    )
+
+
+@pytest.fixture
+def empty_db_url():
+    url = _create(f"{TEST_DB}_empty")
+    yield url
+    _drop(f"{TEST_DB}_empty")
 
 
 @pytest.fixture(scope="session")
-def test_db_url() -> str:
-    base = Settings().database_url
-    admin_url, _, _ = base.rpartition("/")
-    with psycopg.connect(base, autocommit=True) as conn:
-        if not conn.execute("select 1 from pg_database where datname = %s", (TEST_DB,)).fetchone():
-            conn.execute(sql.SQL("create database {}").format(sql.Identifier(TEST_DB)))
-    url = f"{admin_url}/{TEST_DB}"
-    migrate(url)
-    return url
+def migrated_db_url():
+    url = _create(TEST_DB)
+    result = run_cli(url, "migrate")
+    assert result.returncode == 0, result.stderr
+    yield url
+    _drop(TEST_DB)

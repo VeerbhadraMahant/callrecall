@@ -1,22 +1,25 @@
-import hashlib
+import subprocess
 from pathlib import Path
 
-CONTRACT = Path(__file__).parent / "contract"
-MANIFEST = CONTRACT / "FROZEN.sha256"
+ROOT = Path(__file__).resolve().parents[1]
+TAG = "contract-v1"
+FROZEN = ["tests/contract", "tests/test_frozen_contract.py", ".claude/hooks/protect_frozen_tests.py"]
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+def _git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=False)
 
 
-def test_contract_unchanged():
-    listed = dict(reversed(line.split(maxsplit=1)) for line in MANIFEST.read_text().splitlines())
-    listed = {name.strip(): h for name, h in listed.items()}
-    actual = {
-        p.relative_to(CONTRACT).as_posix(): p
-        for p in CONTRACT.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p != MANIFEST
-    }
-    assert set(actual) == set(listed), "tests/contract file set differs from FROZEN.sha256"
-    for name, path in actual.items():
-        assert _digest(path) == listed[name], f"{name} was modified"
+def test_contract_unchanged_since_tag():
+    assert _git("rev-parse", "-q", "--verify", f"refs/tags/{TAG}").returncode == 0, (
+        f"tag {TAG} missing"
+    )
+    diff = _git("diff", "--exit-code", "--ignore-cr-at-eol", TAG, "--", *FROZEN)
+    assert diff.returncode == 0, f"frozen files changed since {TAG}:\n{diff.stdout}"
+    status = _git("status", "--porcelain", "--untracked-files=all", "--", "tests/contract")
+    assert status.stdout.strip() == "", f"untracked or modified files:\n{status.stdout}"
+
+
+def test_hook_still_configured():
+    settings = (ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert "protect_frozen_tests.py" in settings

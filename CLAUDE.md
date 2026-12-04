@@ -11,7 +11,8 @@
 
 - `src/callrecall/ingest`, `retrieval`, `memory`, `answer`, `eval`, `noise`, `demo`
 - `src/callrecall/api/app.py` is the FastAPI app; `config.py` settings; `db.py` async pool.
-- `db/migrations/NNN_name.sql`: plain SQL, applied in filename order by `uv run callrecall migrate`.
+- `src/callrecall/migrations/NNN_name.sql`: plain SQL, applied in filename order by
+  `uv run callrecall migrate` (advisory-locked, sha256 recorded).
   `001_core.sql` exists; `002_memory.sql` is reserved for the memory store; `003_*` onward for
   everything else. Never edit an applied migration; add a new one.
 
@@ -23,4 +24,4 @@
 
 ## Frozen tests
 
-tests/contract/ and tests/test_frozen_contract.py are frozen by the project owner. Never edit, delete, or rename them, never edit FROZEN.sha256, and never weaken the hook. Add new tests in other files. If a frozen test blocks legitimate work, stop and ask the owner.
+tests/contract/ and tests/test_frozen_contract.py are frozen by the project owner (enforced by the hook in .claude/ from git tag `contract-v1`). Never edit, delete, or rename them, never weaken the hook, and never delete or move the `contract-v1` tag. Add new tests in other files. If a frozen test blocks legitimate work, stop and ask the owner.

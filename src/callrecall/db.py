@@ -1,14 +1,7 @@
-import asyncio
-import sys
-
 from pgvector.psycopg import register_vector_async
 from psycopg_pool import AsyncConnectionPool
 
 from callrecall.config import Settings
-
-# psycopg async cannot run on the Windows default Proactor loop
-if sys.platform == "win32":
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 async def _configure(conn) -> None:
@@ -16,8 +9,15 @@ async def _configure(conn) -> None:
 
 
 async def create_pool(database_url: str | None = None) -> AsyncConnectionPool:
+    s = Settings()
     pool = AsyncConnectionPool(
-        database_url or Settings().database_url, configure=_configure, open=False
+        database_url or s.database_url,
+        min_size=s.pool_min_size,
+        max_size=s.pool_max_size,
+        timeout=s.pool_timeout,
+        configure=_configure,
+        open=False,
     )
-    await pool.open(wait=True)
+    # wait=False: the app starts even when the DB is down or not yet migrated
+    await pool.open(wait=False)
     return pool

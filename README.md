@@ -13,5 +13,9 @@ docker compose up -d
 uv sync
 uv run callrecall migrate
 uv run pytest
-uv run uvicorn callrecall.api.app:app
+uv run callrecall serve
 ```
+
+Use `callrecall serve` rather than plain `uvicorn`: psycopg async needs a selector event loop, which
+uvicorn does not pick on Windows. Set `CALLRECALL_TEST_DB` to give each parallel worktree its own
+test database.
