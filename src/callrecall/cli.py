@@ -61,6 +61,11 @@ def main() -> None:
     sub.add_parser("migrate")
     embed = sub.add_parser("embed")
     embed.add_argument("--batch-size", type=int, default=Settings().embed_batch_size)
+    gen = sub.add_parser("generate-corpus")
+    gen.add_argument("--out", default="data/corpus")
+    gen.add_argument("--seed", type=int, default=7)
+    ing = sub.add_parser("ingest")
+    ing.add_argument("path", nargs="?", default="data/corpus")
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
@@ -86,6 +91,19 @@ def main() -> None:
         except (psycopg.Error, OSError) as exc:
             sys.exit(f"embed failed: {exc}")
         print(f"embedded {done} chunks; {total} chunks total")
+    elif args.cmd == "generate-corpus":
+        from callrecall.ingest.generate import generate_corpus
+
+        stats = generate_corpus(args.out, args.seed)
+        print(f"generated {stats['documents']} documents and {stats['facts']} facts in {args.out}")
+    elif args.cmd == "ingest":
+        from callrecall.ingest.load import ingest
+
+        try:
+            docs, chunks = ingest(args.path)
+        except (psycopg.Error, OSError) as exc:
+            sys.exit(f"ingest failed: {exc}")
+        print(f"ingested {docs} documents, {chunks} chunks")
     else:
         import uvicorn
 
