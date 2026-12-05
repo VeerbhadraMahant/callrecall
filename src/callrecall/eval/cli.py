@@ -22,6 +22,8 @@ def add_parser(sub) -> None:
     r.add_argument("--noise-wer", type=float, default=0.0)
     r.add_argument("--noise-seed", type=int, default=1)
     r.add_argument("--transcripts")
+    r.add_argument("--fix", action="append", choices=sorted(runner.FIXES), default=[],
+                   help="query fix to apply before search; repeat to chain, in order")
     r.add_argument("--answers", action="store_true")
     r.add_argument("--database-url")
     r.add_argument("--out", required=True)
@@ -40,12 +42,13 @@ def _read(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts")
+CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts", "fixes")
 
 
 def run_config(config: dict) -> dict:
     """The part of a report's config that must match for two reports to be comparable."""
     c = {k: config.get(k) for k in CONFIG_KEYS}
+    c["fixes"] = list(c["fixes"] or [])
     c["noise_wer"] = c["noise_wer"] or 0.0
     if not c["noise_wer"]:
         c["noise_seed"] = None  # the seed is irrelevant without noise
@@ -77,7 +80,7 @@ def table(paths: list[str]) -> str:
     reports = [(Path(p).stem, _read(p)) for p in paths]
     ans = [k for k in (*runner.ANSWER_KEYS, "correct_answered")
            if any(r["aggregates"].get("answers") for _, r in reports)]
-    head = ["name", "mode", "field", "noise", "recall@1", "recall@5", "recall@10", "mrr@10", *ans]
+    head = ["name", "mode", "field", "noise", "fixes", "recall@1", "recall@5", "recall@10", "mrr@10", *ans]
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
 
     def f(v):
@@ -88,7 +91,8 @@ def table(paths: list[str]) -> str:
         noise = c.get("noise_wer") or "-"
         a = r["aggregates"].get("answers") or {}
         got = {**a.get("metrics", {}), "correct_answered": a.get("correct_answered")}
-        cells = [name, c["mode"], c["field"], str(noise), f(o["recall@1"]), f(o["recall@5"]),
+        cells = [name, c["mode"], c["field"], str(noise), "+".join(c.get("fixes") or []) or "-",
+                 f(o["recall@1"]), f(o["recall@5"]),
                  f(o["recall@10"]), f(o["mrr@10"]),
                  *(f((got.get(k) or {}).get("mean")) for k in ans)]
         lines.append("| " + " | ".join(cells) + " |")
@@ -125,8 +129,9 @@ async def _run(args) -> dict:
             pool, scenarios.load(args.scenarios), mode=args.mode, field=args.field,
             embedder=BgeEmbedder(s.embed_model, s.embed_batch_size),
             reranker=CrossEncoderReranker(s.rerank_model), settings=s, transform=transform,
-            transcripts=transcripts, answers=answers,
-            config_extra={"noise_wer": args.noise_wer, "noise_seed": args.noise_seed,
+            transcripts=transcripts, answers=answers, fixes=runner.load_fixes(args.fix, s),
+            config_extra={"fixes": args.fix, "noise_wer": args.noise_wer,
+                          "noise_seed": args.noise_seed,
                           "transcripts": args.transcripts, "scenarios": args.scenarios})
     finally:
         await pool.close()

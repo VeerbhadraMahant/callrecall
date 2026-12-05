@@ -22,6 +22,26 @@ MODES = {
 ANSWER_KEYS = ("cited_valid", "supported", "correct", "abstained_correctly")
 ANSWER_HITS = 5
 
+# Query fixes, applied in the order given after noise/transcripts and before search. Each entry
+# is "module:factory"; factory(settings) returns `async fix(query, history) -> query`, where
+# history is the earlier turns' final (already fixed) queries in the same call, oldest first.
+FIXES = {
+    "carryover": "callrecall.retrieval.rewrite:carryover_fix",
+    "llm-rewrite": "callrecall.retrieval.rewrite:llm_fix",
+    "phonetic": "callrecall.retrieval.correct:phonetic_fix",
+    "fuzzy": "callrecall.retrieval.correct:fuzzy_fix",
+}
+
+
+def load_fixes(names: list[str], settings) -> list:
+    import importlib
+
+    out = []
+    for name in names:
+        mod, func = FIXES[name].split(":")
+        out.append(getattr(importlib.import_module(mod), func)(settings))
+    return out
+
 
 def turn_seed(noise_seed: int, turn_id: str) -> int:
     return zlib.crc32(f"{noise_seed}:{turn_id}".encode())
@@ -64,9 +84,11 @@ def _answer_aggregates(rows: list[dict], answer_ms: list[float]) -> dict:
 
 async def run_eval(pool, scenarios: list[dict], *, mode: str, field: str, embedder=None,
                    reranker=None, settings=None, transform=None, transcripts: dict | None = None,
-                   answers=None, config_extra: dict | None = None) -> dict:
+                   answers=None, fixes: list | None = None,
+                   config_extra: dict | None = None) -> dict:
     """transform(text, turn_id) -> text applies noise to the chosen field; transcripts (turn_id ->
-    text) replace the question outright and are never transformed. answers is an optional
+    text) replace the question outright and are never transformed. fixes (see FIXES) then run in
+    order on each query; their time is fix_ms and counts in total_ms. answers is an optional
     (answer_question, score_answer) pair; score_answer also gets gold=<golds list>."""
     stages = MODES[mode]
     turns = [(s, t, i) for s in scenarios for i, t in enumerate(s["turns"])]
@@ -100,9 +122,18 @@ async def run_eval(pool, scenarios: list[dict], *, mode: str, field: str, embedd
         embedder.embed_queries(queries)
         embed_batch_ms = (time.perf_counter() - t0) * 1000
 
-    rows, embed_ms, search_ms, total_ms, answer_ms = [], [], [], [], []
+    rows, embed_ms, search_ms, total_ms, answer_ms, fix_ms = [], [], [], [], [], []
+    history: list[str] = []
     for (s, t, i), q in zip(turns, queries, strict=True):
+        if i == 0:
+            history = []
+        heard = q
+        tf = time.perf_counter()
+        for fix in fixes or []:
+            q = await fix(q, list(history))
+        history.append(q)
         t0 = time.perf_counter()
+        fix_ms.append((t0 - tf) * 1000)
         qv = embedder.embed_queries([q])[0] if stages.dense else None
         t1 = time.perf_counter()
         hits = await search(pool, q, qvec=qv, stages=stages, k=max(metrics.KS), reranker=reranker,
@@ -110,14 +141,16 @@ async def run_eval(pool, scenarios: list[dict], *, mode: str, field: str, embedd
         t2 = time.perf_counter()
         embed_ms.append((t1 - t0) * 1000)
         search_ms.append((t2 - t1) * 1000)
-        total_ms.append((t2 - t0) * 1000)
+        total_ms.append((t2 - tf) * 1000)
         rank = metrics.gold_rank(hits, t["golds"])
-        row = {"turn_id": t["turn_id"], "query": q, "type": t["type"], "kind": s["kind"],
+        row = {"turn_id": t["turn_id"], "query": q, "heard": heard, "type": t["type"],
+               "kind": s["kind"],
                "lookalike": bool(s.get("lookalike")), "drug": t.get("drug"),
                "position": "first" if i == 0 else "followup", "gold_rank": rank,
                "top5": [[h["source_path"], (h["metadata"] or {}).get("section")]
                         for h in hits[:5]],
-               "embed_ms": embed_ms[-1], "search_ms": search_ms[-1], "total_ms": total_ms[-1]}
+               "fix_ms": fix_ms[-1], "embed_ms": embed_ms[-1], "search_ms": search_ms[-1],
+               "total_ms": total_ms[-1]}
         if answers:
             answer_fn, score_fn = answers
             top = hits[:ANSWER_HITS]
@@ -132,7 +165,8 @@ async def run_eval(pool, scenarios: list[dict], *, mode: str, field: str, embedd
         rows.append(row)
 
     agg = metrics.aggregates(rows)
-    agg["latency"] = {"embed_ms": _stats(embed_ms), "search_ms": _stats(search_ms),
+    agg["latency"] = {"fix_ms": _stats(fix_ms), "embed_ms": _stats(embed_ms),
+                      "search_ms": _stats(search_ms),
                       "total_ms": _stats(total_ms), "embed_batch_ms": embed_batch_ms,
                       "model_load_s": model_load_s}
     if answers:

@@ -211,3 +211,45 @@ async def test_cli_baseline_check_table_generate(run, tmp_path):
     gen = cli("generate", "--facts", "data/corpus/facts.jsonl", "--out", str(out), "--seed", "7")
     assert gen.returncode == 0 and "50 scenarios" in gen.stdout
     assert "distinct facts" in gen.stdout and "alternate golds" in gen.stdout
+
+
+async def test_fixes_chain_in_order_with_per_call_history(run):
+    calls = []
+
+    async def upper(q, history):
+        calls.append(("upper", q, history))
+        return q.upper()
+
+    async def tag(q, history):
+        calls.append(("tag", q, history))
+        return q + " X"
+
+    rep = await run(fixes=[upper, tag])
+    rows = {r["turn_id"]: r for r in rep["turns"]}
+    assert rows["S01-T1"]["heard"] == "formulary entry hydroxyzine tier"
+    assert rows["S01-T1"]["query"] == "FORMULARY ENTRY HYDROXYZINE TIER X"
+    # history holds earlier final queries of the same call only, and resets per call
+    assert calls[2] == ("upper", "formulary entry hydralazine tier",
+                        ["FORMULARY ENTRY HYDROXYZINE TIER X"])
+    assert calls[-2] == ("upper", "office hours monday friday", [])
+    assert rows["S01-T1"]["fix_ms"] >= 0
+    assert rows["S01-T1"]["total_ms"] >= rows["S01-T1"]["fix_ms"]
+    assert set(rep["aggregates"]["latency"]["fix_ms"]) == {"median", "p95"}
+
+
+async def test_no_fixes_leaves_query_unchanged(run):
+    rep = await run()
+    assert all(r["query"] == r["heard"] for r in rep["turns"])
+
+
+def test_fixes_are_part_of_run_config():
+    base = {"config": {"mode": "hybrid", "field": "standalone"}, "metrics": {}}
+    rep = {"config": {"mode": "hybrid", "field": "standalone", "fixes": ["phonetic"]}}
+    assert eval_cli.config_mismatch(rep, base) == ["fixes: report ['phonetic'], baseline []"]
+    rep["config"]["fixes"] = []
+    assert eval_cli.config_mismatch(rep, base) == []
+
+
+def test_unknown_fix_is_rejected():
+    with pytest.raises(KeyError):
+        runner.load_fixes(["nope"], None)
