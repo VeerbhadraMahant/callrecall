@@ -81,11 +81,26 @@ _PREFIX = re.compile(r"^\s*(?:rewritten|standalone|rewrite|new)?\s*(?:question|q
                      re.IGNORECASE)
 
 
-def _clean(text: str) -> str:
-    text = text.strip().split("\n", 1)[0]
-    if ":" in text[:30]:
-        text = _PREFIX.sub("", text)
-    return text.strip().strip("\"'`").strip()
+_LEAD = re.compile(r"^\s*(?:sure|certainly|of course|okay|ok|here(?: is|'s| are)[^:?]*)\s*[!.,:]\s*",
+                   re.IGNORECASE)
+
+
+def _clean(text: str, query: str) -> str:
+    """The rewritten question, or "" when the output is not usable."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not ln.endswith(":")]  # preamble lines
+    if not lines:
+        return ""
+    out = _LEAD.sub("", lines[-1])
+    if ":" in out[:30]:
+        out = _PREFIX.sub("", out)
+    out = out.strip()
+    if len(out) > 1 and out[0] == out[-1] and out[0] in "\"'`":
+        out = out[1:-1].strip()
+    # must read as a sentence about the query, not chatter
+    if len(out.split()) < 3 or not set(normalize_words(out)) & set(normalize_words(query)):
+        return ""
+    return out
 
 
 def llm_fix(settings, *, transport=None):
@@ -103,7 +118,12 @@ def llm_fix(settings, *, transport=None):
         try:
             r = await client.post(f"{settings.ollama_url}/api/chat", json=body)
             r.raise_for_status()
-            out = _clean(r.json()["message"]["content"])
+            data = r.json()
+            if data.get("done_reason") == "length":
+                warnings.warn("llm-rewrite fell back to the original query: truncated output",
+                              stacklevel=2)
+                return query
+            out = _clean(data["message"]["content"], query)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
             warnings.warn(f"llm-rewrite fell back to the original query: {type(exc).__name__}",
                           stacklevel=2)
