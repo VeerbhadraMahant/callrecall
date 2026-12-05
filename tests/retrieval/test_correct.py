@@ -56,6 +56,76 @@ def test_ambiguous_lookalike_left_alone(fixes, name):
 
 
 @pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q", [
+    "predniselone dose",
+    "my predniselone dose please",
+])
+def test_known_neighbour_word_is_kept(fixes, name, q):
+    # the misspelling is too close to prednisone/prednisolone to call, but "dose" must survive
+    assert "dose" in run(fixes[name], q)
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+def test_known_neighbour_kept_when_corrected(fixes, name):
+    assert run(fixes[name], "my predisone dose please") == "my prednisone dose please"
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q,want", [
+    ("is a tor vastatin covered", "is atorvastatin covered"),
+    ("a tore vastatin", "atorvastatin"),
+    ("is a hydroxazine covered", "is a hydroxyzine covered"),  # real article kept
+])
+def test_leading_article_not_doubled(fixes, name, q, want):
+    assert run(fixes[name], q) == want
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q", [
+    "I saw her yesterday", "see a dentist soon", "yesterday dentist", "the dentist said so",
+])
+def test_ordinary_english_untouched(fixes, name, q):
+    assert run(fixes[name], q) == q
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q", [
+    "patient Hydra Lazar", "Dr Hydra Lazar called", "member Hydra Lazar", "for Hydra Lazar",
+])
+def test_person_name_after_cue_untouched(fixes, name, q):
+    assert run(fixes[name], q) == q
+
+
+def test_name_rule_is_cue_based(fixes):
+    # the same lexicon-like text without a name cue is still corrected
+    assert run(fixes["phonetic"], "is hydroxazine covered") == "is hydroxyzine covered"
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("bad,good", [
+    ("  is   selebrex,  covered?! ", "  is   Celebrex,  covered?! "),
+    ("what is predisolone for", "what is prednisolone for"),
+    ("is celexa ok", "is celexa ok"),
+])
+def test_clear_margin_lookalikes(fixes, name, bad, good):
+    # surrounding text, spacing and punctuation stay byte-identical
+    assert run(fixes[name], bad) == good
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q", ["", "   ", "?!...", "éè 中文 café", "\n\t"])
+def test_degenerate_input(fixes, name, q):
+    assert run(fixes[name], q) == q
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+def test_ambiguous_celebrex_celexa_left_alone(fixes, name):
+    q = "is celbexa covered"
+    out = run(fixes[name], q)
+    assert out in (q, "is Celebrex covered", "is Celexa covered")  # never a wrong third term
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
 def test_short_common_word_not_corrected(fixes, name):
     q = "does it have a dose limit"
     assert run(fixes[name], q) == q

@@ -10,7 +10,9 @@ threshold and beats the best different term by a margin. Close calls (hydroxyzin
 are left unchanged.
 """
 
+import logging
 import re
+from collections.abc import Callable
 from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
@@ -22,11 +24,16 @@ from callrecall.noise.confusions import ROOT
 from callrecall.noise.lexicon import lexicon_words, load_lexicon
 from callrecall.noise.wer import normalize_words
 
+log = logging.getLogger(__name__)
 CORPUS = ROOT / "data" / "corpus"
+DEFAULT_VOCAB_MODEL = "BAAI/bge-small-en-v1.5"
+# a capitalised span right after one of these is a person's name, never an entity
+_NAME_CUES = frozenset({"patient", "dr", "mr", "mrs", "ms", "member", "for", "name", "named"})
 FUZZY_MIN, FUZZY_MARGIN = 0.85, 0.08
 PHONETIC_MIN, PHONETIC_MARGIN = 0.85, 0.08
 LETTER_MIN, SHORT_LETTER_MIN, LEN_RATIO = 0.6, 0.8, 1.35
 MIN_LETTERS, MAX_WORDS = 4, 3
+SPAN_KNOWN_MIN = 0.9
 
 _STOP = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "did", "for", "from",
@@ -45,6 +52,23 @@ def corpus_words(root: Path = CORPUS) -> frozenset[str]:
         if p.exists():
             words.update(normalize_words(p.read_text(encoding="utf-8")))
     return frozenset(words)
+
+
+@lru_cache(maxsize=2)
+def common_words(model: str = DEFAULT_VOCAB_MODEL) -> frozenset[str]:
+    """Whole-word tokens (4+ letters) of the embedding model's cached WordPiece vocabulary.
+
+    Zero-dependency stand-in for an English word list. Offline only; if the vocabulary is not
+    cached the guard is simply off (the corpus-known check still applies).
+    """
+    try:
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(model, "vocab.txt", local_files_only=True)
+        words = (ln.strip() for ln in Path(path).read_text(encoding="utf-8").splitlines())
+    except (ImportError, OSError):
+        log.warning("embedding vocab for %s not cached; common-English guard disabled", model)
+        return frozenset()
+    return frozenset(w for w in words if len(w) >= MIN_LETTERS and w.isascii() and w.isalpha())
 
 
 def _targets() -> tuple[list[str], list[str]]:
@@ -67,10 +91,11 @@ def _nysiis(s: str) -> str:
     return jellyfish.nysiis(s)
 
 
-def _make_fix(codes: list[callable], threshold: float, margin: float):
+def _make_fix(settings, codes: list[Callable[[str], str]], threshold: float, margin: float):
     keys, canon = _targets()
     entry_keys = {"".join(normalize_words(e)) for e in load_lexicon()}
-    known = corpus_words() | {w.lower() for w in lexicon_words(load_lexicon())}
+    known = (corpus_words() | {w.lower() for w in lexicon_words(load_lexicon())}
+             | common_words(getattr(settings, "embed_model", DEFAULT_VOCAB_MODEL)))
     # one index per code function: (target codes, code function)
     indexes = [([c(k) for k in keys], c) for c in codes]
 
@@ -98,20 +123,31 @@ def _make_fix(codes: list[callable], threshold: float, margin: float):
             return None
         return ranked[0][1][0], ranked[0][0]
 
+    def is_known(w: str) -> bool:
+        """Corpus word, lexicon word or common English (plurals and possessives included)."""
+        return w in known or w.removesuffix("'s").removesuffix("s") in known
+
+    def after_cue(query: str, toks: list, i: int) -> bool:
+        """Capitalised token right after a name cue: a person's name, not an entity."""
+        if i == 0 or not toks[i].group()[0].isupper():
+            return False
+        prev = toks[i - 1]
+        return (prev.group().lower() in _NAME_CUES
+                and not query[prev.end():toks[i].start()].strip(" ."))
+
     def correct(query: str) -> str:
         toks = list(_WORD.finditer(query))
-        cands = []  # (score, first token, last token, canonical)
+        cands = []  # (score, first token, last token, canonical, joined letters)
         for i in range(len(toks)):
+            if after_cue(query, toks, i):
+                continue
             for n in range(1, min(MAX_WORDS, len(toks) - i) + 1):
                 grp = toks[i:i + n]
                 if any(query[a.end():b.start()].strip() for a, b in pairwise(grp)):
                     break
                 words = [t.group().lower() for t in grp]
                 joined = "".join(words).replace("'", "")
-                # possessives and plurals of known words are known too
-                if len(joined) < MIN_LETTERS or all(
-                        w.removesuffix("'s").removesuffix("s") in known or w in known
-                        for w in words):
+                if len(joined) < MIN_LETTERS or (n == 1 and is_known(words[0])):
                     continue
                 # a span may not start or end on a function word: that only glues a neighbour
                 # onto a name ("does it" -> density)
@@ -120,18 +156,36 @@ def _make_fix(codes: list[callable], threshold: float, margin: float):
                 # nor extend an entry that is already spelled right ("cedarline mutual cover")
                 if n > 1 and {"".join(words[:-1]), "".join(words[1:])} & entry_keys:
                     continue
-                if (hit := best(joined)) and hit[1].lower() != " ".join(words):
-                    cands.append((hit[0], i, i + n - 1, hit[1]))
+                hit = best(joined)
+                if not hit or hit[1].lower() == " ".join(words):
+                    continue
+                key = re.sub(r"[^a-z]", "", hit[1].lower())
+                # a known word inside the span must be part of the name it becomes
+                # ("predniselone dose" must keep "dose"; "harbaugh view" -> Harborview is fine),
+                # unless the whole span is a near-exact match ("tore vastatin")
+                if hit[0] < SPAN_KNOWN_MIN and any(
+                        w not in _STOP and is_known(w) and w not in key for w in words):
+                    continue
+                # a span of only real words is acceptable only as a split compound
+                if n > 1 and all(is_known(w) or w in _STOP for w in words) and joined != key:
+                    continue
+                cands.append((hit[0], i, i + n - 1, hit[1], joined))
         taken, picks = set(), []
-        for _, a, b, fix in sorted(cands, key=lambda c: -c[0]):
+        for _, a, b, fix, joined in sorted(cands, key=lambda c: -c[0]):
             if taken.isdisjoint(range(a, b + 1)):
                 taken.update(range(a, b + 1))
-                picks.append((a, b, fix))
+                picks.append((a, b, fix, joined))
         out, last = [], 0
-        for a, b, fix in sorted(picks):
+        for a, b, fix, joined in sorted(picks):
+            # "a tor vastatin" -> "atorvastatin": the article is part of the misheard name
+            if (a > 0 and toks[a - 1].group().lower() in ("a", "an") and fix[0].lower() == "a"
+                    and not query[toks[a - 1].end():toks[a].start()].strip()
+                    and (h := best(toks[a - 1].group().lower() + joined)) and h[1] == fix
+                    and toks[a - 1].start() >= last):
+                a -= 1
             out += [query[last:toks[a].start()], fix]
             last = toks[b].end()
-        return "".join(out) + query[last:] if out else query
+        return ("".join(out) + query[last:]) if out else query
 
     async def fix(query: str, history: list[str]) -> str:
         return correct(query)
@@ -141,9 +195,9 @@ def _make_fix(codes: list[callable], threshold: float, margin: float):
 
 def fuzzy_fix(settings):
     """Edit similarity on the letters themselves."""
-    return _make_fix([str.lower], FUZZY_MIN, FUZZY_MARGIN)
+    return _make_fix(settings, [str.lower], FUZZY_MIN, FUZZY_MARGIN)
 
 
 def phonetic_fix(settings):
     """Edit similarity on metaphone and NYSIIS codes (best of the two)."""
-    return _make_fix([_metaphone, _nysiis], PHONETIC_MIN, PHONETIC_MARGIN)
+    return _make_fix(settings, [_metaphone, _nysiis], PHONETIC_MIN, PHONETIC_MARGIN)
