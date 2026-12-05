@@ -96,6 +96,41 @@ def test_person_name_after_cue_untouched(fixes, name, q):
     assert run(fixes[name], q) == q
 
 
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("q", [
+    "patient hydra lazar",
+    "this is Hydra Lazar calling",
+    "I am Hydra Lazar",
+    "my name is Hydra Lazar",
+    "my name is hydra lazar",
+    "i'm Hydra Lazar",
+    "calling for Hydra Lazar",
+    "i am hydra lazar",
+    "this is hydra lazar calling",
+])
+def test_person_name_cues(fixes, name, q):
+    assert run(fixes[name], q) == q
+
+
+@pytest.mark.parametrize("name", ["phonetic", "fuzzy"])
+@pytest.mark.parametrize("bad,good", [
+    ("i am on hydroxazine", "i am on hydroxyzine"),
+    ("this is hydroxazine covered", "this is hydroxyzine covered"),
+    ("i'm taking hydroxazine", "i'm taking hydroxyzine"),
+])
+def test_weak_cue_does_not_block_drug_correction(fixes, name, bad, good):
+    assert run(fixes[name], bad) == good
+
+
+def test_missing_vocab_fails_closed():
+    class S:
+        embed_model = "no-such-org/not-a-cached-model"
+
+    for factory in (phonetic_fix, fuzzy_fix):
+        with pytest.raises(RuntimeError, match="no-such-org/not-a-cached-model"):
+            factory(S())
+
+
 def test_name_rule_is_cue_based(fixes):
     # the same lexicon-like text without a name cue is still corrected
     assert run(fixes["phonetic"], "is hydroxazine covered") == "is hydroxyzine covered"

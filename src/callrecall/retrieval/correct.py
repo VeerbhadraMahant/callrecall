@@ -10,7 +10,6 @@ threshold and beats the best different term by a margin. Close calls (hydroxyzin
 are left unchanged.
 """
 
-import logging
 import re
 from collections.abc import Callable
 from functools import lru_cache
@@ -24,11 +23,16 @@ from callrecall.noise.confusions import ROOT
 from callrecall.noise.lexicon import lexicon_words, load_lexicon
 from callrecall.noise.wer import normalize_words
 
-log = logging.getLogger(__name__)
 CORPUS = ROOT / "data" / "corpus"
 DEFAULT_VOCAB_MODEL = "BAAI/bge-small-en-v1.5"
-# a capitalised span right after one of these is a person's name, never an entity
-_NAME_CUES = frozenset({"patient", "dr", "mr", "mrs", "ms", "member", "for", "name", "named"})
+# Person-name cues: what follows is a name, never an entity. Strong cues always apply (ASR text is
+# lowercase); weak cues ("this is", "i am") apply only if the next token is capitalised or the
+# next two tokens are both unknown, so "i am on hydroxazine" is still corrected. Bare "for" is
+# capitalised-only.
+_STRONG_CUES = frozenset({("patient",), ("dr",), ("mr",), ("mrs",), ("ms",), ("member",),
+                          ("named",), ("name", "is")})
+_WEAK_CUES = frozenset({("this", "is"), ("i", "am"), ("i'm",), ("calling", "for")})
+_CAP_CUES = frozenset({("for",)})
 FUZZY_MIN, FUZZY_MARGIN = 0.85, 0.08
 PHONETIC_MIN, PHONETIC_MARGIN = 0.85, 0.08
 LETTER_MIN, SHORT_LETTER_MIN, LEN_RATIO = 0.6, 0.8, 1.35
@@ -58,16 +62,19 @@ def corpus_words(root: Path = CORPUS) -> frozenset[str]:
 def common_words(model: str = DEFAULT_VOCAB_MODEL) -> frozenset[str]:
     """Whole-word tokens (4+ letters) of the embedding model's cached WordPiece vocabulary.
 
-    Zero-dependency stand-in for an English word list. Offline only; if the vocabulary is not
-    cached the guard is simply off (the corpus-known check still applies).
+    Zero-dependency stand-in for an English word list. Offline only. Fails closed: without it
+    ordinary words ("yesterday") would be rewritten to drug names, so a missing vocabulary is an
+    error, not a silent downgrade.
     """
     try:
         from huggingface_hub import hf_hub_download
         path = hf_hub_download(model, "vocab.txt", local_files_only=True)
         words = (ln.strip() for ln in Path(path).read_text(encoding="utf-8").splitlines())
-    except (ImportError, OSError):
-        log.warning("embedding vocab for %s not cached; common-English guard disabled", model)
-        return frozenset()
+    except (ImportError, OSError) as e:
+        raise RuntimeError(
+            f"query correction needs the vocabulary of embedding model {model!r} in the local "
+            "HF cache; load the model once (e.g. run an embed or any eval with network access) "
+            "and retry") from e
     return frozenset(w for w in words if len(w) >= MIN_LETTERS and w.isascii() and w.isalpha())
 
 
@@ -94,8 +101,8 @@ def _nysiis(s: str) -> str:
 def _make_fix(settings, codes: list[Callable[[str], str]], threshold: float, margin: float):
     keys, canon = _targets()
     entry_keys = {"".join(normalize_words(e)) for e in load_lexicon()}
-    known = (corpus_words() | {w.lower() for w in lexicon_words(load_lexicon())}
-             | common_words(getattr(settings, "embed_model", DEFAULT_VOCAB_MODEL)))
+    corpus_known = corpus_words() | {w.lower() for w in lexicon_words(load_lexicon())}
+    known = corpus_known | common_words(getattr(settings, "embed_model", DEFAULT_VOCAB_MODEL))
     # one index per code function: (target codes, code function)
     indexes = [([c(k) for k in keys], c) for c in codes]
 
@@ -128,12 +135,25 @@ def _make_fix(settings, codes: list[Callable[[str], str]], threshold: float, mar
         return w in known or w.removesuffix("'s").removesuffix("s") in known
 
     def after_cue(query: str, toks: list, i: int) -> bool:
-        """Capitalised token right after a name cue: a person's name, not an entity."""
-        if i == 0 or not toks[i].group()[0].isupper():
+        """Token i starts a person's name: right after a name cue (see _STRONG_CUES)."""
+        cue = None
+        for k in (1, 2):  # cue length in tokens
+            if i >= k and not query[toks[i - 1].end():toks[i].start()].strip(" .,"):
+                words = tuple(t.group().lower() for t in toks[i - k:i])
+                if words in _STRONG_CUES | _WEAK_CUES | _CAP_CUES:
+                    cue = words
+                    break
+        if cue is None:
             return False
-        prev = toks[i - 1]
-        return (prev.group().lower() in _NAME_CUES
-                and not query[prev.end():toks[i].start()].strip(" ."))
+        if cue in _STRONG_CUES:
+            return True
+        if toks[i].group()[0].isupper():
+            return True
+        # weak cue, lowercase text: a name is two tokens in a row that are neither function words
+        # nor corpus words (common English like "hydra" does not count as known here)
+        return (cue in _WEAK_CUES and i + 1 < len(toks)
+                and all(w not in _STOP and w not in corpus_known
+                        for w in (toks[i].group().lower(), toks[i + 1].group().lower())))
 
     def correct(query: str) -> str:
         toks = list(_WORD.finditer(query))
