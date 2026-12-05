@@ -42,3 +42,12 @@ class Settings(BaseSettings):
     piper_voices: str = "en_US-lessac-medium,en_US-ryan-medium"
     tts_max_chars: int = 8000
     whisper_model: str = "small.en"
+
+    # answer (local LLM via Ollama)
+    ollama_url: str = "http://127.0.0.1:11434"
+    answer_model: str = "qwen2.5:7b"
+    answer_timeout_s: float = 60.0
+    answer_max_tokens: int = 200
+    answer_temperature: float = 0.0
+    answer_chunk_chars: int = 1200
+    answer_num_ctx: int = 8192
