@@ -21,6 +21,8 @@ def add_parser(sub) -> None:
     r.add_argument("--field", choices=["question", "standalone"], default="question")
     r.add_argument("--noise-wer", type=float, default=0.0)
     r.add_argument("--noise-seed", type=int, default=1)
+    r.add_argument("--noise-style", choices=["uniform", "table"], default="uniform")
+    r.add_argument("--noise-table", help="confusion table JSON for injection (default: shipped)")
     r.add_argument("--transcripts")
     r.add_argument("--fix", action="append", choices=sorted(runner.FIXES), default=[],
                    help="query fix to apply before search; repeat to chain, in order")
@@ -42,7 +44,8 @@ def _read(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts", "fixes")
+CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts", "fixes", "noise_style",
+               "noise_table")
 
 
 def run_config(config: dict) -> dict:
@@ -50,8 +53,11 @@ def run_config(config: dict) -> dict:
     c = {k: config.get(k) for k in CONFIG_KEYS}
     c["fixes"] = list(c["fixes"] or [])
     c["noise_wer"] = c["noise_wer"] or 0.0
+    c["noise_style"] = c["noise_style"] or "uniform"  # reports from before the flag are uniform
     if not c["noise_wer"]:
-        c["noise_seed"] = None  # the seed is irrelevant without noise
+        c["noise_seed"] = None  # the seed and style are irrelevant without noise
+        c["noise_style"] = "uniform"
+        c["noise_table"] = None
     return c
 
 
@@ -112,9 +118,13 @@ async def _run(args) -> dict:
         transcripts = runner.load_transcripts(args.transcripts)
     elif args.noise_wer > 0:
         from callrecall.noise import inject
+        from callrecall.noise.confusions import ConfusionTable
+
+        noise_table = ConfusionTable.load(args.noise_table) if args.noise_table else None
 
         def transform(text, turn_id):
-            return inject(text, wer=args.noise_wer, seed=runner.turn_seed(args.noise_seed, turn_id))
+            return inject(text, wer=args.noise_wer, seed=runner.turn_seed(args.noise_seed, turn_id),
+                          table=noise_table, style=args.noise_style)
     if args.answers:
         from callrecall.answer import answer_question, score_answer
 
@@ -131,7 +141,8 @@ async def _run(args) -> dict:
             reranker=CrossEncoderReranker(s.rerank_model), settings=s, transform=transform,
             transcripts=transcripts, answers=answers, fixes=runner.load_fixes(args.fix, s),
             config_extra={"fixes": args.fix, "noise_wer": args.noise_wer,
-                          "noise_seed": args.noise_seed,
+                          "noise_seed": args.noise_seed, "noise_style": args.noise_style,
+                          "noise_table": args.noise_table,
                           "transcripts": args.transcripts, "scenarios": args.scenarios})
     finally:
         await pool.close()

@@ -10,7 +10,7 @@ from pathlib import Path
 import jellyfish
 from rapidfuzz import fuzz, process
 
-from callrecall.noise.confusions import DEFAULT_TABLE, ROOT, ConfusionTable
+from callrecall.noise.confusions import DEFAULT_TABLE, ROOT, ConfusionTable, is_entity
 from callrecall.noise.lexicon import lexicon_words, load_lexicon
 from callrecall.noise.wer import normalize_words
 
@@ -94,14 +94,37 @@ def _substitute(core: str, rng: random.Random, table: ConfusionTable | None,
     return _fit_case(core, _pick(rng, [(c, s * s) for c, s in near])), 1
 
 
+def _fit_probs(rates: dict[int, float], costs: dict[int, float], target: float
+               ) -> dict[int, float]:
+    """Probabilities proportional to `rates` (clamped at 1, clamped mass redistributed) whose
+    expected errors, sum(p * cost), equal `target`."""
+    def total(k: float) -> float:
+        return sum(min(1.0, k * r) * costs[i] for i, r in rates.items())
+
+    if target >= total(1e9):
+        return {i: 1.0 for i in rates}
+    lo, hi = 0.0, 1.0
+    while total(hi) < target:
+        hi *= 2
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if total(mid) < target else (lo, mid)
+    return {i: min(1.0, hi * r) for i, r in rates.items()}
+
+
 def inject(text: str, *, wer: float, seed: int, table: ConfusionTable | None = None,
-           medical_bias: float = 2.0) -> str:
+           medical_bias: float = 2.0, style: str = "uniform") -> str:
     """Corrupt text so its expected word error rate against the original is `wer`.
 
     Deterministic for a given (text, wer, seed, table). Roughly 70% substitutions, 20% deletions
-    and 10% filler insertions unless the table supplies its own ratios; words from the medical
-    lexicon are `medical_bias` times as likely to be hit.
+    and 10% filler insertions unless the table supplies its own ratios.
+    style="uniform": words from the medical lexicon are `medical_bias` times as likely to be hit.
+    style="table": each word is hit in proportion to its error rate in the table's real
+    transcripts (entity words far more than common ones); substitutions use observed
+    confusions when the table has them, else phonetic neighbours.
     """
+    if style not in ("uniform", "table"):
+        raise ValueError(f"unknown noise style {style!r}")
     tokens = text.split()
     total_words = len(normalize_words(text))
     elig = [i for i, t in enumerate(tokens) if len(normalize_words(t)) == 1]
@@ -114,15 +137,30 @@ def inject(text: str, *, wer: float, seed: int, table: ConfusionTable | None = N
 
     target = wer * total_words
     budget = int(target) + (rng.random() < target - int(target))
-    weights = {i: medical_bias if tokens[i].lower().strip(".,;:!?\"'()") in medical else 1.0
-               for i in elig}
+    if style == "table":
+        # Each word is hit independently with its learned error rate (backed off to the
+        # entity/other class rate), scaled by wer / the table's own overall rate. Unlike the
+        # uniform budget this lets entity-heavy questions take more errors, as real STT does;
+        # the expected overall rate over a corpus still follows `wer`.
+        if not table or not table.cls:
+            raise ValueError("style='table' needs a confusion table built with per-word rates")
+        rates = {i: table.error_rate(normalize_words(tokens[i])[0], is_entity(
+            tokens[i].strip(".,;:!?\"'()"), i, medical)) for i in elig}
+        sub_share = ratios["sub"]
+        costs = {i: 1 + sub_share * table.extra_words(normalize_words(tokens[i])[0])
+                 for i in elig}
+        weights = _fit_probs(rates, costs, target)
+        budget = len(tokens) + 1  # not binding: multi-word splits allowed
+    else:
+        weights = {i: medical_bias if tokens[i].lower().strip(".,;:!?\"'()") in medical else 1.0
+                   for i in elig}
     remaining = sum(weights.values())
     out: list[str] = []
     for i, tok in enumerate(tokens):
         if i not in weights or budget <= 0:
             out.append(tok)
             continue
-        p = min(1.0, budget * weights[i] / remaining)
+        p = weights[i] if style == "table" else min(1.0, budget * weights[i] / remaining)
         remaining -= weights[i]
         if rng.random() >= p:
             out.append(tok)

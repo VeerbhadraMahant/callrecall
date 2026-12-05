@@ -165,6 +165,56 @@ def _numbers_ok(gold_facts: set, text_norm: str) -> bool:
     return True
 
 
+# A word or number after one of these cues is negated or superseded, not asserted. "not" counts
+# only after a comma, "but"/"and", "is/are/was/were/be" or at the start ("does not exceed 30
+# days" keeps its number). The dropped span is up to 3 words.
+_CUE = re.compile(
+    r"\bno longer|\bpreviously|\bformerly|\binstead of|\brather than|\bexcept(?: for)?"
+    r"|\b(?:down|up) from|\bused to be|\bbut not|\b(?:is|are|was|were|be|and) not"
+    r"|(?:^|[,;(]\s*)not(?! (?:more|less|only|just|all)\b)")
+_STOP = {"but", "instead", "rather", "now", "and"}
+_FREQ_CANON = [  # normalized-text phrases -> one token per frequency, in priority order
+    ("freqtwice", (r"\b(?:twice|2 times)(?: (?:a|per|each|every) day| daily)\b|\btwice\b"
+                  r"|\bevery 12 hours\b")),
+    ("freqthrice", (r"\b(?:thrice|3 times)(?: (?:a|per|each|every) day| daily)\b|\bthrice\b"
+                   r"|\bevery 8 hours\b")),
+    ("freqfour", (r"\b4 times(?: (?:a|per|each|every) day| daily)\b|\bevery 6 hours\b")),
+    ("freqonce", (r"\b(?:once|1 time)(?: (?:a|per|each|every) day| daily)\b|\bonce\b"
+                 r"|\bevery 24 hours\b|\bdaily\b|\bevery day\b|\bnightly\b")),
+    ("freqweek", (r"\bweekly\b|\bonce (?:a|per|each|every) week\b")),
+    ("freqmonth", (r"\bmonthly\b|\bonce (?:a|per|each|every) month\b"))]
+
+
+def _drop_superseded(text: str) -> str:
+    """Remove each cue and the value it negates: up to 4 words, ending at but/instead/rather/
+    now/and, at a comma, semicolon, colon, closing paren or sentence end, and after the first
+    token holding a digit ("not Tier 3 but Tier 2" keeps "Tier 2")."""
+    t, out, pos = text.lower().replace("’", "'"), [], 0
+    for m in _CUE.finditer(t):
+        if m.start() < pos:
+            continue
+        out.append(t[pos:m.start()] + " ")
+        i, n = m.end(), 0
+        while n < 4 and (tok := re.compile(r"\s*(\S+)").match(t, i)):
+            if tok.group(1).strip(",;:()!?.") in _STOP or not tok.group(1).strip(",;:()!?."):
+                break
+            i, n = tok.end(), n + 1
+            if tok.group(1)[-1] in ",;:).!?" or any(c.isdigit() for c in tok.group(1)):
+                break
+        pos = i
+    return "".join(out) + t[pos:]
+
+
+def _canon_freq(norm: str) -> str:
+    for tok, pat in _FREQ_CANON:
+        norm = re.sub(pat, f" {tok} ", norm)
+    return norm
+
+
+def _freq(norm: str) -> set[str]:
+    return {w for w in norm.split() if w.startswith("freq")}
+
+
 def _words_ok(gold_norm: str, text_norm: str) -> bool:
     have = {_stem(w) for w in text_norm.split()}
     items = [i for i in re.split(r",|\band\b", gold_norm) if i.strip()]
@@ -184,6 +234,10 @@ def matches(gold: str, text: str, *, chunk: bool = False) -> bool:
     2. If the gold has numbers, every one must appear in the text with the same unit ($, %, mg,
        days, hours, tier, ...); a unit-less gold number matches any unit, a "$" gold also
        matches a bare number. Non-numeric gold words are not required.
+    Words and numbers the text negates or supersedes ("not a PPO", "previously Tier 2", "no
+    longer", "instead of", "except", "but not") do not count as stated. Frequencies are canonical
+    ("twice a day" == "every 12 hours" == "twice daily"); with a numeric gold a frequency in
+    the text must be the gold one, and none stated passes.
     3. Otherwise every content word of the gold (stopwords and fillers such as the, a, copay,
        plan removed; simple plural and tense stemming) must appear in the text, in any order.
        A gold list is split on commas and "and" and every item must be covered."""
@@ -192,10 +246,13 @@ def matches(gold: str, text: str, *, chunk: bool = False) -> bool:
     if g in _POLAR_GOLD:
         parts = re.split(r"[.\n]", text) if chunk else [text]
         return any(polarity(p) == _POLAR_GOLD[g] for p in parts)
-    gold_norm, text_norm = normalize(g), normalize(text)
+    gold_norm = _canon_freq(normalize(g))
+    text_norm = _canon_freq(normalize(_drop_superseded(text)))
     gold_facts = _facts(gold_norm)
     if gold_facts:
-        return _numbers_ok(gold_facts, text_norm)
+        # a stated frequency must be the gold one; no stated frequency passes
+        return _numbers_ok(gold_facts, text_norm) and (
+            not _freq(text_norm) or _freq(gold_norm) <= _freq(text_norm))
     return _words_ok(gold_norm, text_norm)
 
 

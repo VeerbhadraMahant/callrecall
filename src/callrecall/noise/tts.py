@@ -50,12 +50,14 @@ class SynthResult:
 # per-process state: chars sent this run, and engines that failed with auth/quota errors
 _run_chars = 0
 _disabled: set[str] = set()
+_bad_voices: set[str] = set()  # voices that returned 402 or 404 this run
 
 
 def reset_run() -> None:
     global _run_chars
     _run_chars = 0
     _disabled.clear()
+    _bad_voices.clear()
 
 
 def _http_client() -> httpx.Client:  # tests replace this to inject a MockTransport
@@ -120,7 +122,11 @@ def _elevenlabs(text: str, voice: str, key: str) -> bytes:
 def _try_elevenlabs(text: str, out_dir: Path, voice: str | None, s: Settings) -> SynthResult:
     """Raise TTSError when ElevenLabs cannot be used (no key, budget, auth/quota, network)."""
     global _run_chars
-    voice = voice or _pick([v for v in s.elevenlabs_voices.split(",") if v], text)
+    if voice is None:
+        live = [v for v in s.elevenlabs_voices.split(",") if v and v not in _bad_voices]
+        if not live:
+            raise TTSError("every configured ElevenLabs voice was dropped this run")
+        voice = _pick(live, text)
     path = _cache_path(out_dir, "elevenlabs", voice, text)
     if path.exists():
         return SynthResult(path, "elevenlabs", voice, len(text), cached=True)
@@ -133,7 +139,9 @@ def _try_elevenlabs(text: str, out_dir: Path, voice: str | None, s: Settings) ->
     try:
         pcm = _elevenlabs(text, voice, s.elevenlabs_api_key.get_secret_value())
     except TTSError as exc:
-        if exc.status in (401, 402, 403, 429):
+        if exc.status in (402, 404):  # paid_plan_required / voice_not_found: this voice only
+            _bad_voices.add(voice)
+        elif exc.status in (401, 403, 429):
             _disabled.add("elevenlabs")
         raise
     _write_wav(path, pcm)  # cache first, then account for it
