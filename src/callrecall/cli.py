@@ -71,7 +71,16 @@ def main() -> None:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--workers", type=int, default=1)
+    # --- eval harness ---
+    from callrecall.eval.cli import add_parser as add_eval_parser
+
+    add_eval_parser(sub)
+    # --- end eval harness ---
     args = parser.parse_args()
+    if args.cmd == "eval":
+        from callrecall.eval.cli import dispatch as eval_dispatch
+
+        sys.exit(eval_dispatch(args))
     if args.cmd == "migrate":
         try:
             applied = migrate()
