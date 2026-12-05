@@ -1,5 +1,8 @@
 """Text to speech: ElevenLabs (budgeted, cached) with a local Piper fallback.
 
+Budget: `settings.tts_max_chars` is a per-run limit (characters sent since the process started
+or `reset_run()`), while the ledger at `<out_dir>/../tts_ledger.json` is cumulative across runs.
+
 The API key is only ever read via get_secret_value() when building the request header; no error
 message, log line, ledger or cache file contains it.
 """
@@ -7,6 +10,8 @@ message, log line, ledger or cache file contains it.
 import hashlib
 import json
 import logging
+import os
+import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +33,9 @@ PIPER_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 
 
 class TTSError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status  # HTTP status when the failure came from the API
 
 
 @dataclass(frozen=True)
@@ -77,11 +84,23 @@ def _cache_path(out_dir: Path, engine: str, voice: str, text: str) -> Path:
 
 def _ledger_add(out_dir: Path, chars: int) -> None:
     f = out_dir.parent / "tts_ledger.json"
-    d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    d = {}
+    if f.exists():
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            bad = f.with_name(f"tts_ledger.corrupt.{int(time.time())}.json")
+            os.replace(f, bad)
+            log.warning("corrupt TTS ledger moved to %s; starting a new one", bad.name)
+            d = {}
     d["elevenlabs_chars"] = d.get("elevenlabs_chars", 0) + chars
     d["elevenlabs_calls"] = d.get("elevenlabs_calls", 0) + 1
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    os.replace(tmp, f)
 
 
 def _elevenlabs(text: str, voice: str, key: str) -> bytes:
@@ -92,7 +111,9 @@ def _elevenlabs(text: str, voice: str, key: str) -> bytes:
     except httpx.HTTPError as exc:
         raise TTSError(f"ElevenLabs request failed: {type(exc).__name__}") from None
     if r.status_code != 200:
-        raise TTSError(f"ElevenLabs request failed: HTTP {r.status_code}")
+        raise TTSError(f"ElevenLabs request failed: HTTP {r.status_code}", r.status_code)
+    if not r.content or len(r.content) % 2:
+        raise TTSError("ElevenLabs returned an invalid audio body (empty or odd length)")
     return r.content
 
 
@@ -112,12 +133,12 @@ def _try_elevenlabs(text: str, out_dir: Path, voice: str | None, s: Settings) ->
     try:
         pcm = _elevenlabs(text, voice, s.elevenlabs_api_key.get_secret_value())
     except TTSError as exc:
-        if any(f"HTTP {c}" in str(exc) for c in (401, 402, 403, 429)):
+        if exc.status in (401, 402, 403, 429):
             _disabled.add("elevenlabs")
         raise
+    _write_wav(path, pcm)  # cache first, then account for it
     _run_chars += len(text)
     _ledger_add(out_dir, len(text))
-    _write_wav(path, pcm)
     return SynthResult(path, "elevenlabs", voice, len(text))
 
 

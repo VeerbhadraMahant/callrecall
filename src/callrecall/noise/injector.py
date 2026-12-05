@@ -32,8 +32,8 @@ def _resources() -> tuple[frozenset[str], list[str], dict[str, list[str]]]:
                 counts[w] += 1
     vocab |= {w for w, n in counts.items() if n >= 2}
     index: dict[str, list[str]] = defaultdict(list)
-    for w in vocab:
-        for key in {jellyfish.metaphone(w), jellyfish.nysiis(w)}:
+    for w in sorted(vocab):  # sorted: set order depends on PYTHONHASHSEED
+        for key in sorted({jellyfish.metaphone(w), jellyfish.nysiis(w)}):
             index[key].append(w)
     return medical, sorted(vocab), index
 
@@ -42,13 +42,13 @@ def _resources() -> tuple[frozenset[str], list[str], dict[str, list[str]]]:
 def _phonetic_neighbours(word: str) -> tuple[tuple[str, float], ...]:
     _, vocab, index = _resources()
     keys = {jellyfish.metaphone(word), jellyfish.nysiis(word)}
-    cands = {c for k in keys for c in index.get(k, ())} - {word}
+    cands = sorted({c for k in keys for c in index.get(k, ())} - {word})
     scored = {c: fuzz.ratio(word, c) for c in cands}
     scored = {c: s for c, s in scored.items() if s >= 40}
     if not scored:
         scored = {c: s for c, s, _ in process.extract(word, vocab, scorer=fuzz.ratio, limit=6,
                                                       score_cutoff=55) if c != word}
-    return tuple(scored.items())
+    return tuple(sorted(scored.items()))
 
 
 @lru_cache(maxsize=2)
@@ -78,9 +78,9 @@ def _substitute(core: str, rng: random.Random, table: ConfusionTable | None,
         i = rng.choice(digits)
         return core[:i] + rng.choice([d for d in "0123456789" if d != core[i]]) + core[i + 1:], 1
     if table:
-        opts = [(h, float(n), 1) for h, n in table.subs.get(w, {}).items()]
+        opts = [(h, float(n), 1) for h, n in sorted(table.subs.get(w, {}).items())]
         if budget >= 2:
-            opts += [(h, float(n), len(h.split())) for h, n in table.splits.get(w, {}).items()
+            opts += [(h, float(n), len(h.split())) for h, n in sorted(table.splits.get(w, {}).items())
                      if len(h.split()) <= budget]
         if opts:
             h, _, cost = rng.choices(opts, [o[1] for o in opts])[0]

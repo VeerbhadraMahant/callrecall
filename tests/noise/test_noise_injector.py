@@ -58,3 +58,30 @@ def test_medical_bias(tmp_path):
                    for s in range(400))
 
     assert hit(6.0) > hit(1.0) * 1.5
+
+
+def test_deterministic_across_hash_seeds():
+    import json
+    import os
+    import subprocess
+    import sys
+
+    sents = _sentences(50) or [SENT + f" number {i}" for i in range(50)]
+    code = ("import json,sys\n"
+            "from callrecall.noise import inject\n"
+            "ss=json.load(sys.stdin)\n"
+            "print(json.dumps([inject(s,wer=0.3,seed=i) for i,s in enumerate(ss)]))")
+    outs = []
+    for hs in ("1", "2", "3"):
+        r = subprocess.run([sys.executable, "-c", code], input=json.dumps(sents),
+                           env={**os.environ, "PYTHONHASHSEED": hs},
+                           capture_output=True, text=True, check=True)
+        outs.append(r.stdout)
+    assert outs[0] == outs[1] == outs[2]
+
+
+def test_function_not_shadowed_by_module():
+    import callrecall.noise as n
+    from callrecall.noise import injector
+
+    assert callable(n.inject) and injector.inject is n.inject

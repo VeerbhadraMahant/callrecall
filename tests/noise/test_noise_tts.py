@@ -102,3 +102,33 @@ def test_piper_wav(tmp_path):
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
         assert w.getnframes() > 8000
     assert tts.synthesize("take one tablet daily", tmp_path, engine="piper", settings=s).cached
+
+
+def test_invalid_200_body_not_cached(env, monkeypatch):
+    out, _, _, s = env
+    for body in (b"", bytes(3)):
+        monkeypatch.setattr(tts, "_http_client", lambda b=body: httpx.Client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, content=b))))
+        with pytest.raises(tts.TTSError, match="invalid audio"):
+            tts.synthesize("hello", out, engine="elevenlabs", settings=s)
+    assert not list(out.glob("*.wav")) and not (out.parent / "tts_ledger.json").exists()
+
+
+def test_error_status_attribute_drives_fallback(env):
+    out, _, handler, s = env
+    handler.status = 429
+    with pytest.raises(tts.TTSError) as ei:
+        tts.synthesize("hi", out, engine="elevenlabs", settings=s)
+    assert ei.value.status == 429 and "elevenlabs" in tts._disabled
+
+
+def test_corrupt_ledger_backed_up(env, caplog):
+    out, _, _, s = env
+    out.parent.mkdir(parents=True)
+    (out.parent / "tts_ledger.json").write_text("{not json")
+    with caplog.at_level(logging.WARNING):
+        tts.synthesize("hello", out, engine="elevenlabs", settings=s)
+    assert json.loads((out.parent / "tts_ledger.json").read_text())["elevenlabs_chars"] == 5
+    assert list(out.parent.glob("tts_ledger.corrupt.*.json"))
+    assert "corrupt TTS ledger" in caplog.text
+

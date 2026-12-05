@@ -1,3 +1,3 @@
-from callrecall.noise.inject import inject
+from callrecall.noise.injector import inject
 
 __all__ = ["inject"]

@@ -49,12 +49,30 @@ def device_used(name: str = "small.en") -> str:
     return load_model(name)[1]
 
 
+def read_wav(path: str | Path) -> np.ndarray:
+    """Float32 mono 16 kHz samples; converts 16-bit WAVs of other rates/channels."""
+    with wave.open(str(path)) as w:
+        ch, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+        raw = w.readframes(w.getnframes())
+    if width != 2:
+        raise ValueError(f"{path}: expected 16-bit PCM WAV, got {8 * width}-bit")
+    audio = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+    if ch > 1:
+        audio = audio[: len(audio) // ch * ch].reshape(-1, ch).mean(axis=1)
+    if rate != 16_000:
+        from math import gcd
+
+        from scipy.signal import resample_poly
+
+        g = gcd(rate, 16_000)
+        audio = resample_poly(audio, 16_000 // g, rate // g).astype(np.float32)
+    return audio
+
+
 def transcribe(path: str | Path, model: str = "small.en") -> str:
     m, _ = load_model(model)
-    # our WAVs are already 16 kHz mono int16; reading them directly avoids PyAV, whose 19.x
-    # release breaks faster-whisper 1.2.1's own decoder (metadata_errors kwarg)
-    with wave.open(str(path)) as w:
-        audio = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
-    segs, _ = m.transcribe(audio, language="en", vad_filter=False, beam_size=5,
+    # reading the WAV ourselves avoids PyAV, whose 19.x release breaks faster-whisper 1.2.1's
+    # own decoder (metadata_errors kwarg)
+    segs, _ = m.transcribe(read_wav(path), language="en", vad_filter=False, beam_size=5,
                            condition_on_previous_text=False)
     return " ".join(s.text.strip() for s in segs).strip()
