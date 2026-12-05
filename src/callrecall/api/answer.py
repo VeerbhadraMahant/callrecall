@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field
 
 from callrecall.answer import LLMUnavailable, answer_question
 from callrecall.api.retrieve import RetrieveRequest
-from callrecall.config import Settings
 from callrecall.memory.store import context_block
 from callrecall.retrieval.batcher import BatcherBusy, BatcherClosed, BatcherTimeout
 
@@ -17,10 +16,10 @@ log = logging.getLogger(__name__)
 
 class AnswerRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
-    k: int = Field(default=5, ge=1, le=50)
+    k: int = Field(default=5, ge=1, le=8)  # more sources would overflow the LLM context
     mode: Literal["hybrid", "keyword", "dense"] = "hybrid"
     rerank: bool = False
-    patient_id: str | None = None
+    patient_id: str | None = Field(default=None, max_length=64)
 
 
 @router.post("/answer")
@@ -32,6 +31,8 @@ async def answer(req: AnswerRequest, request: Request):
     t0 = time.perf_counter()
     try:
         hits, _ = await svc.retrieve(rreq)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except (BatcherBusy, BatcherTimeout, BatcherClosed) as exc:
         log.warning("retrieval shed: %r", exc)
         raise HTTPException(503, "retrieval busy, retry shortly",
@@ -42,12 +43,15 @@ async def answer(req: AnswerRequest, request: Request):
     retrieval_ms = (time.perf_counter() - t0) * 1000
     memory = ""
     if req.patient_id:
-        memory = await context_block(request.app.state.pool, req.patient_id)
+        try:
+            memory = await context_block(request.app.state.pool, req.patient_id)
+        except Exception as exc:
+            log.exception("memory lookup failed")
+            raise HTTPException(503, "patient memory unavailable") from exc
     state = request.app.state
     try:
-        res = await answer_question(
-            req.query, hits, memory, settings=getattr(state, "answer_settings", None) or Settings(),
-            client=getattr(state, "answer_client", None))
+        res = await answer_question(req.query, hits, memory, settings=state.answer_settings,
+                                    client=state.answer_client)
     except LLMUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     return {

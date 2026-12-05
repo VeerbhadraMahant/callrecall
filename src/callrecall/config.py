@@ -38,3 +38,4 @@ class Settings(BaseSettings):
     answer_max_tokens: int = 200
     answer_temperature: float = 0.0
     answer_chunk_chars: int = 1200
+    answer_num_ctx: int = 8192

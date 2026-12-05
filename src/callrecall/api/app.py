@@ -1,6 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 
 from callrecall.api.answer import router as answer_router
@@ -18,7 +19,10 @@ async def lifespan(app: FastAPI):
     app.state.pool = await create_pool()
     app.state.retrieval = RetrievalService(app.state.pool, Settings())
     app.state.retrieval.warm()
+    app.state.answer_settings = Settings()
+    app.state.answer_client = httpx.AsyncClient(timeout=app.state.answer_settings.answer_timeout_s)
     yield
+    await app.state.answer_client.aclose()
     await app.state.retrieval.close()
     await app.state.pool.close()
 
