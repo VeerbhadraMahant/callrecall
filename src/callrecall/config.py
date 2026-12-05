@@ -30,3 +30,11 @@ class Settings(BaseSettings):
     # libpq pipeline mode measured ~90 ms slower per query on Windows/Docker loopback (about
     # 5 ms without it); the pipelined path is the intended one on Linux. Verify on target.
     search_pipeline: bool = sys.platform != "win32"
+
+    # answer (local LLM via Ollama)
+    ollama_url: str = "http://127.0.0.1:11434"
+    answer_model: str = "qwen2.5:7b"
+    answer_timeout_s: float = 60.0
+    answer_max_tokens: int = 200
+    answer_temperature: float = 0.0
+    answer_chunk_chars: int = 1200
