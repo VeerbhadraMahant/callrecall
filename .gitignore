@@ -9,3 +9,5 @@ __pycache__/
 /data/generated/
 /models/
 *.log
+/.claude/worktrees/
+/reports/

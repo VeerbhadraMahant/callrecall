@@ -19,6 +19,9 @@ dependencies = [
     "jellyfish",
     "fpdf2",
     "pypdf",
+    "faster-whisper>=1.2.1",
+    "piper-tts>=1.9.0",
+    "scipy>=1.18.1",
 ]
 
 [project.scripts]
