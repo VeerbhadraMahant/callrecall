@@ -76,12 +76,20 @@ def main() -> None:
 
     add_noise_parsers(sub)
     # --- end noise ---
+    # --- eval harness ---
+    from callrecall.eval.cli import add_parser as add_eval_parser
+
+    add_eval_parser(sub)
+    # --- end eval harness ---
     args = parser.parse_args()
     if args.cmd == "noise":
         from callrecall.noise.cli import run as run_noise
 
         return run_noise(args)
+    if args.cmd == "eval":
+        from callrecall.eval.cli import dispatch as eval_dispatch
 
+        sys.exit(eval_dispatch(args))
     if args.cmd == "migrate":
         try:
             applied = migrate()
