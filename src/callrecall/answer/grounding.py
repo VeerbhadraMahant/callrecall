@@ -165,6 +165,30 @@ def _numbers_ok(gold_facts: set, text_norm: str) -> bool:
     return True
 
 
+# A word or number after one of these cues is negated or superseded, not asserted. "not" counts
+# only after a comma, "but"/"and", "is/are/was/were/be" or at the start ("does not exceed 30
+# days" keeps its number). The dropped span is up to 3 words.
+_SUPERSEDED = re.compile(
+    r"(?:\bno longer|\bpreviously|\bformerly|\binstead of|\brather than|\bexcept(?: for)?"
+    r"|\b(?:down|up) from|\bused to be|\bbut not|\b(?:is|are|was|were|be|and) not"
+    r"|(?:^|[,;(]\s*)not)\s+(?:[\w$%]+(?:\.\d+)?\b[ ]?){1,3}")
+_FREQ_SYN = [(r"\b(?:a|per|each|every) day\b", "daily"),
+             (r"\b(?:a|per|each|every) week\b", "weekly"),
+             (r"\b(?:a|per|each|every) month\b", "monthly"),
+             (r"\b1 time\b", "once"), (r"\b2 times\b", "twice")]
+_FREQ = {"once", "twice", "daily", "weekly", "monthly", "nightly", "hourly"}
+
+
+def _drop_superseded(text: str) -> str:
+    return _SUPERSEDED.sub(" ", text.lower().replace("’", "'"))
+
+
+def _freq(norm: str) -> set[str]:
+    for pat, rep in _FREQ_SYN:
+        norm = re.sub(pat, rep, norm)
+    return _FREQ & set(norm.split())
+
+
 def _words_ok(gold_norm: str, text_norm: str) -> bool:
     have = {_stem(w) for w in text_norm.split()}
     items = [i for i in re.split(r",|\band\b", gold_norm) if i.strip()]
@@ -184,6 +208,9 @@ def matches(gold: str, text: str, *, chunk: bool = False) -> bool:
     2. If the gold has numbers, every one must appear in the text with the same unit ($, %, mg,
        days, hours, tier, ...); a unit-less gold number matches any unit, a "$" gold also
        matches a bare number. Non-numeric gold words are not required.
+    Words and numbers the text negates or supersedes ("not a PPO", "previously Tier 2", "no
+    longer", "instead of", "except", "but not") do not count as stated, and frequency words in
+    a numeric gold (once, twice, daily, weekly) must match ("a day" == "daily").
     3. Otherwise every content word of the gold (stopwords and fillers such as the, a, copay,
        plan removed; simple plural and tense stemming) must appear in the text, in any order.
        A gold list is split on commas and "and" and every item must be covered."""
@@ -192,10 +219,10 @@ def matches(gold: str, text: str, *, chunk: bool = False) -> bool:
     if g in _POLAR_GOLD:
         parts = re.split(r"[.\n]", text) if chunk else [text]
         return any(polarity(p) == _POLAR_GOLD[g] for p in parts)
-    gold_norm, text_norm = normalize(g), normalize(text)
+    gold_norm, text_norm = normalize(g), normalize(_drop_superseded(text))
     gold_facts = _facts(gold_norm)
     if gold_facts:
-        return _numbers_ok(gold_facts, text_norm)
+        return _numbers_ok(gold_facts, text_norm) and _freq(gold_norm) <= _freq(text_norm)
     return _words_ok(gold_norm, text_norm)
 
 
