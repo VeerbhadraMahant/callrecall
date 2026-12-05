@@ -49,9 +49,10 @@ def fake_ollama(content="Tier 1 [1].", status=200):
 
 async def test_answer_question_parses():
     client, seen = fake_ollama("Tier 1 [1][5] [memory:3].")
-    res = await answer_question("tier?", HITS, client=client)
+    res = await answer_question("tier?", HITS, "[memory:3] allergy: x", client=client)
     assert res["citations"] == [1] and res["invalid_citations"] == [5]
     assert res["memory_citations"] == [3] and not res["abstained"]
+    assert res["invalid_memory_citations"] == [] and "[memory:3]" in res["text"]
     assert b'"stream":false' in seen[0].content.replace(b" ", b"")
 
 
@@ -73,6 +74,18 @@ async def test_unavailable_on_error_status_and_connect_error():
         await answer_question("q", HITS, client=down)
 
 
+async def test_bogus_memory_tags_stripped():
+    client, _ = fake_ollama("Tier 1 [1] [memory:none] [memory:id] [memory:9] [memory:3].")
+    mem = "Patient memory:\n[memory:3] k: v"
+    out = await answer_question("tier?", HITS, mem, client=client)
+    assert out["memory_citations"] == [3]
+    assert out["invalid_memory_citations"] == ["none", "id", "9"]
+    assert out["text"] == "Tier 1 [1] [memory:3]."
+    client, _ = fake_ollama(f"{ABSTAIN_TEXT} [memory:none]")
+    out = await answer_question("q", HITS, "Patient memory: none.", client=client)
+    assert out["text"] == ABSTAIN_TEXT and out["abstained"]
+
+
 def res(text, citations=(), invalid=(), abstained=False):
     return {"text": text, "citations": list(citations), "invalid_citations": list(invalid),
             "memory_citations": [], "abstained": abstained}
@@ -91,7 +104,10 @@ def res(text, citations=(), invalid=(), abstained=False):
     ("Your deductible is $2,000.", "$2,500", False),
     ("It is in tier two.", "Tier 2", True),
     ("It is Tier 3.", "Tier 2", False),
-    ("Approval takes thirty days.", "30 days", False),  # only small number words map
+    ("Approval takes thirty days.", "30 days", True),
+    ("Approval takes one hundred twenty days.", "120 days", True),
+    ("Approval takes twenty-five days.", "25 days", True),
+    ("Approval takes two hundred days.", "120 days", False),
     ("Approval takes 30 days.", "30 days", True),
     ("Approval takes three days.", "3 days", True),
 ])
@@ -108,6 +124,31 @@ def test_supported_and_citation_validity():
     s = score_answer(res("Tier 1 [1][9].", [1], [9]), HITS, "Tier 1", True)
     assert s["cited_valid"] is False
     assert score_answer(res("Tier 1."), HITS, "Tier 1", True)["cited_valid"] is False
+
+
+GOLD = {"source_path": "policies/a.pdf", "section": "6.1: Formulary entry for hydroxyzine"}
+OTHER = {**HITS[0], "chunk_id": 13, "source_path": "policies/a.pdf",
+         "metadata": {"section": "6.2: Formulary entry for hydralazine"},
+         "text": "Hydralazine. Prior authorization required: No"}
+
+
+@pytest.mark.parametrize("cited,supported,cited_gold", [
+    ([1], True, True),   # gold chunk cited
+    ([3], False, False),  # same "No" polarity, wrong drug chunk cited
+    ([3, 1], True, True),
+])
+def test_gold_chunk_identity(cited, supported, cited_gold):
+    hits = [HITS[0], HITS[1], OTHER]
+    s = score_answer(res("No, not required.", cited), hits, "No", True, gold=GOLD)
+    assert s["correct"] is True
+    assert s["supported"] is supported and s["cited_gold"] is cited_gold
+
+
+def test_gold_none_unchanged_and_abstain():
+    s = score_answer(res("No, not required [3].", [3]), [HITS[0], HITS[1], OTHER], "No", True)
+    assert s["supported"] is True and "cited_gold" not in s
+    s = score_answer(res(ABSTAIN_TEXT, abstained=True), HITS, "No", True, gold=GOLD)
+    assert s["cited_gold"] is None
 
 
 @pytest.mark.parametrize("gold_in_hits,expected", [(False, True), (True, False)])

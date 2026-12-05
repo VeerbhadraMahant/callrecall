@@ -8,6 +8,7 @@ from callrecall.config import Settings
 
 _CITE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 _MEM = re.compile(r"\[memory:(\d+)\]")
+_MEM_ANY = re.compile(r"\s*\[memory:([^\]]*)\]")
 
 
 class LLMUnavailable(RuntimeError):
@@ -56,7 +57,14 @@ async def answer_question(question: str, hits: list[dict], memory: str = "", *,
     except (ValueError, KeyError, TypeError):
         raise LLMUnavailable("ollama returned a malformed response") from None
     latency_ms = (time.perf_counter() - t0) * 1000
-    valid, invalid, mem = parse_citations(text, len(hits))
+    supplied = set(_MEM.findall(memory))
+    tags = [t.strip() for t in _MEM_ANY.findall(text)]
+    mem = [int(t) for t in dict.fromkeys(tags) if t in supplied]
+    bad_mem = list(dict.fromkeys(t for t in tags if t not in supplied))
+    text = _MEM_ANY.sub(lambda m: m.group(0) if m.group(1).strip() in supplied else "", text)
+    text = text.strip()
+    valid, invalid, _ = parse_citations(text, len(hits))
     return {"text": text, "citations": valid, "invalid_citations": invalid,
-            "memory_citations": mem, "abstained": is_abstain(text),
+            "memory_citations": mem,
+            "invalid_memory_citations": bad_mem, "abstained": is_abstain(text),
             "latency_ms": latency_ms, "model": s.answer_model}
