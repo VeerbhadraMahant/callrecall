@@ -35,7 +35,10 @@ class Settings(BaseSettings):
     # speech-noise pipeline
     elevenlabs_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("elevenlabsapi", "ELEVENLABSAPI"))
-    elevenlabs_voices: str = "21m00Tcm4TlvDq8ikWAM,pNInz6obpgDQGcFmaJgB,EXAVITQu4vr4xnZQ6Mtc"
+    # premade voices usable on the free API tier (library voices return 402): Sarah, Adam,
+    # Alice (British), Charlie (Australian)
+    elevenlabs_voices: str = (
+        "EXAVITQu4vr4xnSDxMaL,pNInz6obpgDQGcFmaJgB,Xb7hH8MSUJpSbSDYk0k2,IKne3meq5aSn9XLyUdCD")
     piper_voices: str = "en_US-lessac-medium,en_US-ryan-medium"
     tts_max_chars: int = 8000
     whisper_model: str = "small.en"
