@@ -31,7 +31,9 @@ if ($biggest * $PoolMax -gt $maxConn - 10) {
     throw "$biggest replicas x pool $PoolMax exceeds Postgres max_connections $maxConn (10 reserved)"
 }
 
-$gpu = (nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader) -join "; "
+$gpu = if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+    (nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader) -join "; "
+} else { "nvidia-smi not found" }
 $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
 $ollama = [bool](Get-Process -Name "ollama*" -ErrorAction SilentlyContinue)
 
@@ -67,7 +69,7 @@ try {
             foreach ($sc in $Scenarios) {
                 foreach ($rate in $Rates) {
                     $name = "r${n}_${sc}_${rate}_pipe-${pipe}"
-                    $env:SCENARIO = $sc; $env:RATE = $rate; $env:DURATION = $Duration
+                    $env:REPLICAS = $n; $env:SCENARIO = $sc; $env:RATE = $rate; $env:DURATION = $Duration
                     $env:OUT = "/out/$name.json"
                     docker @compose --profile k6 run --rm k6
                     if ($LASTEXITCODE -ne 0) { Write-Warning "k6 exited $LASTEXITCODE for $name" }

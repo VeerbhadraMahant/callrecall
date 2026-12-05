@@ -22,9 +22,11 @@ services:
       SEARCH_PIPELINE: ${SEARCH_PIPELINE:-true}
       HF_HUB_OFFLINE: "1"
     volumes:
-      - ${HF_CACHE:-~/.cache/huggingface}:/hf:ro
+      - ${HF_CACHE:?set HF_CACHE to the host Hugging Face cache dir (scripts/loadtest.ps1 does this)}:/hf:ro
     deploy:
       resources:
+        limits:
+          memory: ${API_MEM:-3g}  # hang guard, a guess not yet measured: replicas x this must fit the WSL VM
         reservations:
           devices:
             - driver: nvidia
@@ -58,6 +60,7 @@ services:
       SCENARIO: ${SCENARIO:-cached}
       RATE: ${RATE:-50}
       DURATION: ${DURATION:-20s}
+      REPLICAS: ${REPLICAS:-1}
       OUT: ${OUT:-/out/k6.json}
     volumes:
       - ./loadtest:/loadtest:ro
