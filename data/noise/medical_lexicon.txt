@@ -1,0 +1,81 @@
+Advair
+albuterol
+amlodipine
+amoxicillin
+atorvastatin
+azithromycin
+bone density DEXA scan
+BRCA genetic testing
+cardiac catheterization
+cardiac stress test
+carpal tunnel release surgery
+cataract removal with lens implant
+Cedarline Mutual
+Cedarline Mutual Essential HMO
+Cedarline Mutual Select PPO
+Celebrex
+Celexa
+Cerebyx
+CT scan of the abdomen and pelvis with contrast
+Cymbalta
+diagnostic colonoscopy
+Dupixent
+Eliquis
+Enbrel
+gabapentin
+gallbladder removal cholecystectomy
+Harborview Care
+Harborview Care Basic HMO
+Harborview Care Premier PPO
+home sleep apnea test
+Humalog
+Humira
+Humulin
+hydralazine
+hydroxyzine
+in-lab sleep study polysomnography
+inguinal hernia repair
+Jardiance
+knee arthroscopy
+Lamictal
+Lamisil
+Lanoxin
+Lantus
+Lasix
+levothyroxine
+lisinopril
+losartan
+low-dose CT lung screening
+lumbar epidural steroid injection
+metformin
+metoprolol
+MRI of the brain with and without contrast
+MRI of the knee
+MRI of the lumbar spine
+Northbridge Health
+Northbridge Health Bronze HMO
+Northbridge Health Gold PPO
+Northbridge Health Silver PPO
+omeprazole
+Ozempic
+PET scan for cancer staging
+physical therapy evaluation
+prednisolone
+prednisone
+rosuvastatin
+screening colonoscopy
+screening mammogram
+Seroquel
+sertraline
+sleeve gastrectomy for obesity
+Stonegate Internal Medicine
+tonsillectomy
+total hip replacement
+total knee replacement
+transthoracic echocardiogram
+Trulicity
+upper GI endoscopy
+Willowbrook Family Clinic
+Xarelto
+Zantac
+Zyrtec

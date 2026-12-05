@@ -71,7 +71,17 @@ def main() -> None:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--workers", type=int, default=1)
+    # --- noise subcommand group ---
+    from callrecall.noise.cli import add_parsers as add_noise_parsers
+
+    add_noise_parsers(sub)
+    # --- end noise ---
     args = parser.parse_args()
+    if args.cmd == "noise":
+        from callrecall.noise.cli import run as run_noise
+
+        return run_noise(args)
+
     if args.cmd == "migrate":
         try:
             applied = migrate()

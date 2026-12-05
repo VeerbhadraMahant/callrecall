@@ -1,6 +1,7 @@
 import sys
 from typing import Literal
 
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,3 +31,11 @@ class Settings(BaseSettings):
     # libpq pipeline mode measured ~90 ms slower per query on Windows/Docker loopback (about
     # 5 ms without it); the pipelined path is the intended one on Linux. Verify on target.
     search_pipeline: bool = sys.platform != "win32"
+
+    # speech-noise pipeline
+    elevenlabs_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("elevenlabsapi", "ELEVENLABSAPI"))
+    elevenlabs_voices: str = "21m00Tcm4TlvDq8ikWAM,pNInz6obpgDQGcFmaJgB,EXAVITQu4vr4xnZQ6Mtc"
+    piper_voices: str = "en_US-lessac-medium,en_US-ryan-medium"
+    tts_max_chars: int = 8000
+    whisper_model: str = "small.en"
