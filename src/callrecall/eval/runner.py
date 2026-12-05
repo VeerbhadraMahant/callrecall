@@ -56,6 +56,8 @@ def _answer_aggregates(rows: list[dict], answer_ms: list[float]) -> dict:
                        for k in ANSWER_KEYS},
            "correct_answered": _mean([r["answer"]["correct"] for r in answered
                                       if r["answer"].get("correct") is not None]),
+           "cited_gold": _mean([r["answer"]["cited_gold"] for r in answered
+                                if r["answer"].get("cited_gold") is not None]),
            "latency_ms": _stats(answer_ms)}
     return out
 
