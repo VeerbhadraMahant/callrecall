@@ -1,0 +1,153 @@
+{
+ "dels": {},
+ "ins": {
+  "line": 2,
+  "our": 1
+ },
+ "merges": {
+  "pet scan": {
+   "petscan": 1
+  },
+  "sam pretendly": {
+   "sampertendly": 1
+  }
+ },
+ "ops": {
+  "del": 2,
+  "equal": 2764,
+  "ins": 20,
+  "sub": 167
+ },
+ "splits": {
+  "atorvastatin": {
+   "at orvastatin": 1
+  },
+  "cedarline": {
+   "cedarl and": 1
+  },
+  "copay": {
+   "co pay": 1
+  },
+  "harborview": {
+   "harbaugh view": 1,
+   "harboar view": 1,
+   "hardware if you": 2,
+   "hardware view": 1
+  },
+  "insurer": {
+   "ensure a": 6
+  },
+  "testcase": {
+   "test case": 1
+  }
+ },
+ "subs": {
+  "accept": {
+   "except": 2
+  },
+  "advair": {
+   "advice": 1
+  },
+  "atorvastatin": {
+   "atravastatin": 1
+  },
+  "care": {
+   "kir": 1,
+   "viewcare": 1
+  },
+  "cedarline": {
+   "cedarl": 1,
+   "cedarla": 1,
+   "cederline": 3,
+   "sedarla": 2,
+   "sedarline": 1,
+   "sederline": 1,
+   "set": 1,
+   "setarle": 1,
+   "setter": 1,
+   "setterline": 4,
+   "setterly": 1
+  },
+  "celexa": {
+   "cellexa": 1
+  },
+  "cerebyx": {
+   "cerabics": 1
+  },
+  "copay": {
+   "copy": 24,
+   "kape": 5,
+   "kapei": 4
+  },
+  "does": {
+   "the": 2,
+   "this": 1
+  },
+  "examplar": {
+   "exampler": 1
+  },
+  "fakename": {
+   "fatename": 1
+  },
+  "gi": {
+   "gia": 1
+  },
+  "harborview": {
+   "harbor": 1
+  },
+  "health": {
+   "health's": 2
+  },
+  "hydralazine": {
+   "hydrolazine": 1
+  },
+  "hydroxyzine": {
+   "hydroxazine": 3
+  },
+  "id": {
+   "ride": 1
+  },
+  "ima": {
+   "ema": 1
+  },
+  "insurer": {
+   "ensure": 4
+  },
+  "is": {
+   "does": 6
+  },
+  "lamisil": {
+   "lamacil": 1
+  },
+  "lanoxin": {
+   "zlanixen": 1
+  },
+  "metoprolol": {
+   "metapralol": 1
+  },
+  "mockerson": {
+   "moccasin": 1
+  },
+  "mutual": {
+   "unmutual": 1
+  },
+  "ok": {
+   "okay": 49
+  },
+  "plan": {
+   "plant": 8
+  },
+  "prednisolone": {
+   "pernissolone": 1
+  },
+  "premier": {
+   "premiere": 1
+  },
+  "rosuvastatin": {
+   "razovastatin": 1
+  },
+  "tier": {
+   "tear": 2
+  }
+ }
+}

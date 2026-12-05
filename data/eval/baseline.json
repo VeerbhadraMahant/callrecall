@@ -1,0 +1,16 @@
+{
+ "config": {
+  "mode": "hybrid",
+  "field": "standalone",
+  "noise_wer": 0.0,
+  "noise_seed": null,
+  "transcripts": null
+ },
+ "metrics": {
+  "recall@1": 0.7952755905511811,
+  "recall@3": 0.9133858267716536,
+  "recall@5": 0.9448818897637795,
+  "recall@10": 0.9645669291338582,
+  "mrr@10": 0.8590801149856269
+ }
+}

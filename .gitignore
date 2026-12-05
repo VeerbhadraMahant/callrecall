@@ -10,3 +10,4 @@ __pycache__/
 /models/
 *.log
 /.claude/worktrees/
+/reports/

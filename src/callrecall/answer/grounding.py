@@ -144,6 +144,7 @@ def score_answer(result: dict, hits: list[dict], gold_answer: str, gold_in_hits:
     - cited_gold: with gold given, whether any cited hit is the gold chunk; None if abstained
       or gold is None (absent when gold is None).
     """
+    gold_answer = str(gold_answer)  # facts.jsonl stores some answers (refill counts) as ints
     abstained = bool(result["abstained"])
     out = {"cited_valid": None, "supported": None, "correct": False,
            "abstained_correctly": abstained == (not gold_in_hits)}
