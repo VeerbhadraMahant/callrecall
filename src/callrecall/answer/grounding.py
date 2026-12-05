@@ -174,15 +174,15 @@ _CUE = re.compile(
     r"|(?:^|[,;(]\s*)not(?! (?:more|less|only|just|all)\b)")
 _STOP = {"but", "instead", "rather", "now", "and"}
 _FREQ_CANON = [  # normalized-text phrases -> one token per frequency, in priority order
-    ("freqtwice", r"\b(?:twice|2 times)(?: (?:a|per|each|every) day| daily)\b|\btwice\b"
-                  r"|\bevery 12 hours\b"),
-    ("freqthrice", r"\b(?:thrice|3 times)(?: (?:a|per|each|every) day| daily)\b|\bthrice\b"
-                   r"|\bevery 8 hours\b"),
-    ("freqfour", r"\b4 times(?: (?:a|per|each|every) day| daily)\b|\bevery 6 hours\b"),
-    ("freqonce", r"\b(?:once|1 time)(?: (?:a|per|each|every) day| daily)\b|\bonce\b"
-                 r"|\bevery 24 hours\b|\bdaily\b|\bevery day\b|\bnightly\b"),
-    ("freqweek", r"\bweekly\b|\bonce (?:a|per|each|every) week\b"),
-    ("freqmonth", r"\bmonthly\b|\bonce (?:a|per|each|every) month\b")]
+    ("freqtwice", (r"\b(?:twice|2 times)(?: (?:a|per|each|every) day| daily)\b|\btwice\b"
+                  r"|\bevery 12 hours\b")),
+    ("freqthrice", (r"\b(?:thrice|3 times)(?: (?:a|per|each|every) day| daily)\b|\bthrice\b"
+                   r"|\bevery 8 hours\b")),
+    ("freqfour", (r"\b4 times(?: (?:a|per|each|every) day| daily)\b|\bevery 6 hours\b")),
+    ("freqonce", (r"\b(?:once|1 time)(?: (?:a|per|each|every) day| daily)\b|\bonce\b"
+                 r"|\bevery 24 hours\b|\bdaily\b|\bevery day\b|\bnightly\b")),
+    ("freqweek", (r"\bweekly\b|\bonce (?:a|per|each|every) week\b")),
+    ("freqmonth", (r"\bmonthly\b|\bonce (?:a|per|each|every) month\b"))]
 
 
 def _drop_superseded(text: str) -> str:

@@ -44,7 +44,8 @@ def _read(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts", "fixes", "noise_style")
+CONFIG_KEYS = ("mode", "field", "noise_wer", "noise_seed", "transcripts", "fixes", "noise_style",
+               "noise_table")
 
 
 def run_config(config: dict) -> dict:
@@ -56,6 +57,7 @@ def run_config(config: dict) -> dict:
     if not c["noise_wer"]:
         c["noise_seed"] = None  # the seed and style are irrelevant without noise
         c["noise_style"] = "uniform"
+        c["noise_table"] = None
     return c
 
 

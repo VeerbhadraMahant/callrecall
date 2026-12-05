@@ -94,6 +94,24 @@ def _substitute(core: str, rng: random.Random, table: ConfusionTable | None,
     return _fit_case(core, _pick(rng, [(c, s * s) for c, s in near])), 1
 
 
+def _fit_probs(rates: dict[int, float], costs: dict[int, float], target: float
+               ) -> dict[int, float]:
+    """Probabilities proportional to `rates` (clamped at 1, clamped mass redistributed) whose
+    expected errors, sum(p * cost), equal `target`."""
+    def total(k: float) -> float:
+        return sum(min(1.0, k * r) * costs[i] for i, r in rates.items())
+
+    if target >= total(1e9):
+        return {i: 1.0 for i in rates}
+    lo, hi = 0.0, 1.0
+    while total(hi) < target:
+        hi *= 2
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if total(mid) < target else (lo, mid)
+    return {i: min(1.0, hi * r) for i, r in rates.items()}
+
+
 def inject(text: str, *, wer: float, seed: int, table: ConfusionTable | None = None,
            medical_bias: float = 2.0, style: str = "uniform") -> str:
     """Corrupt text so its expected word error rate against the original is `wer`.
@@ -126,10 +144,13 @@ def inject(text: str, *, wer: float, seed: int, table: ConfusionTable | None = N
         # the expected overall rate over a corpus still follows `wer`.
         if not table or not table.cls:
             raise ValueError("style='table' needs a confusion table built with per-word rates")
-        scale = wer / table.base_rate()
-        weights = {i: min(1.0, scale * table.error_rate(normalize_words(tokens[i])[0], is_entity(
-            tokens[i].strip(".,;:!?\"'()"), i, medical))) for i in elig}
-        budget = len(tokens) + 1  # not binding: multi-word splits allowed, no per-text cap
+        rates = {i: table.error_rate(normalize_words(tokens[i])[0], is_entity(
+            tokens[i].strip(".,;:!?\"'()"), i, medical)) for i in elig}
+        sub_share = ratios["sub"]
+        costs = {i: 1 + sub_share * table.extra_words(normalize_words(tokens[i])[0])
+                 for i in elig}
+        weights = _fit_probs(rates, costs, target)
+        budget = len(tokens) + 1  # not binding: multi-word splits allowed
     else:
         weights = {i: medical_bias if tokens[i].lower().strip(".,;:!?\"'()") in medical else 1.0
                    for i in elig}

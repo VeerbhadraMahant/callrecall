@@ -59,3 +59,12 @@ def test_rates_roundtrip_and_old_format(tmp_path):
         d.pop(k)
     (tmp_path / "old.json").write_text(json.dumps(d))
     assert not ConfusionTable.load(tmp_path / "old.json").cls
+
+
+@pytest.mark.parametrize("style", ["uniform", "table"])
+@pytest.mark.parametrize("wer", [0.05, 0.1, 0.2])
+def test_achieved_wer_matches_target(style, wer):
+    from callrecall.noise.wer import corpus_wer
+
+    pairs = [(t, inject(t, wer=wer, seed=s, style=style)) for t in TEXTS for s in range(100)]
+    assert corpus_wer(pairs) == pytest.approx(wer, rel=0.10)

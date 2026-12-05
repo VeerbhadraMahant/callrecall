@@ -106,6 +106,15 @@ class ConfusionTable:
             return {"sub": 0.7, "del": 0.2, "ins": 0.1}
         return {k: v / total for k, v in errs.items()}
 
+    def extra_words(self, word: str) -> float:
+        """Expected extra errors when substituting `word`: a split adds words. Observed splits
+        for the word, else the injector's random split chance for long alphabetic words."""
+        subs, splits = sum(self.subs.get(word, {}).values()), self.splits.get(word, {})
+        n = sum(splits.values())
+        if n:
+            return sum(c * (len(h.split()) - 1) for h, c in splits.items()) / (n + subs)
+        return 0.15 if not subs and len(word) >= 8 and word.isalpha() else 0.0
+
     def base_rate(self) -> float:
         """Overall word error rate of the transcripts the per-word counts came from."""
         e = sum(v[0] for v in self.cls.values())
