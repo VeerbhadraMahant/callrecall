@@ -3,6 +3,7 @@
 import json
 import subprocess
 import time
+import warnings
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,8 +32,12 @@ def load_transcripts(path: str | Path) -> dict[str, str]:
         return {r["id"]: r["transcript"] for r in map(json.loads, filter(str.strip, fh))}
 
 
-def _latency(ms: list[float]) -> dict:
+def _stats(ms: list[float]) -> dict:
     return {"median": float(np.median(ms)), "p95": float(np.percentile(ms, 95))} if ms else {}
+
+
+def _mean(vals: list) -> dict:
+    return {"mean": sum(vals) / len(vals) if vals else None, "n": len(vals)}
 
 
 def _git_commit() -> str | None:
@@ -44,67 +49,96 @@ def _git_commit() -> str | None:
         return None
 
 
+def _answer_aggregates(rows: list[dict], answer_ms: list[float]) -> dict:
+    answered = [r for r in rows if not r["answer"].get("abstained")]
+    out = {"n": len(rows), "n_answered": len(answered), "n_abstained": len(rows) - len(answered),
+           "metrics": {k: _mean([r["answer"][k] for r in rows if r["answer"].get(k) is not None])
+                       for k in ANSWER_KEYS},
+           "correct_answered": _mean([r["answer"]["correct"] for r in answered
+                                      if r["answer"].get("correct") is not None]),
+           "latency_ms": _stats(answer_ms)}
+    return out
+
+
 async def run_eval(pool, scenarios: list[dict], *, mode: str, field: str, embedder=None,
                    reranker=None, settings=None, transform=None, transcripts: dict | None = None,
                    answers=None, config_extra: dict | None = None) -> dict:
     """transform(text, turn_id) -> text applies noise to the chosen field; transcripts (turn_id ->
     text) replace the question outright and are never transformed. answers is an optional
-    (answer_question, score_answer) pair."""
+    (answer_question, score_answer) pair; score_answer also gets gold=<golds list>."""
     stages = MODES[mode]
     turns = [(s, t, i) for s in scenarios for i, t in enumerate(s["turns"])]
     if transcripts is not None:
+        ids = {t["turn_id"] for _, t, _ in turns}
         missing = [t["turn_id"] for _, t, _ in turns if t["turn_id"] not in transcripts]
         if missing:
             raise ValueError(f"transcripts missing {len(missing)} turn ids: {', '.join(missing)}")
+        extra = sorted(set(transcripts) - ids)
+        if extra:
+            warnings.warn(f"{len(extra)} transcript ids match no turn: {', '.join(extra[:10])}",
+                          stacklevel=2)
         queries = [transcripts[t["turn_id"]] for _, t, _ in turns]
+        field = "transcript"
     else:
+        extra = []
         queries = [(transform(t[field], t["turn_id"]) if transform else t[field])
                    for _, t, _ in turns]
-    qvecs = [None] * len(queries)
-    embed_ms = 0.0
-    if stages.dense:
-        t0 = time.perf_counter()
-        qvecs = list(embedder.embed_queries(queries))  # one batch for every query
-        embed_ms = (time.perf_counter() - t0) * 1000
-    if stages.rerank and hasattr(reranker, "load"):
-        reranker.load()
 
-    rows, search_ms, answer_ms = [], [], []
-    for (s, t, i), q, qv in zip(turns, queries, qvecs, strict=True):
+    t0 = time.perf_counter()  # model load and first-call cost, kept out of the timed loop
+    if stages.dense:
+        embedder.embed_queries(["warm up"])
+    if stages.rerank:
+        if hasattr(reranker, "load"):
+            reranker.load()
+        reranker.score("warm up", ["warm up"])
+    model_load_s = time.perf_counter() - t0
+    embed_batch_ms = 0.0
+    if stages.dense:  # throughput figure only; the timed loop embeds one query at a time
         t0 = time.perf_counter()
+        embedder.embed_queries(queries)
+        embed_batch_ms = (time.perf_counter() - t0) * 1000
+
+    rows, embed_ms, search_ms, total_ms, answer_ms = [], [], [], [], []
+    for (s, t, i), q in zip(turns, queries, strict=True):
+        t0 = time.perf_counter()
+        qv = embedder.embed_queries([q])[0] if stages.dense else None
+        t1 = time.perf_counter()
         hits = await search(pool, q, qvec=qv, stages=stages, k=max(metrics.KS), reranker=reranker,
                             settings=settings)
-        ms = (time.perf_counter() - t0) * 1000
-        search_ms.append(ms)
-        rank = metrics.gold_rank(hits, t["gold"])
+        t2 = time.perf_counter()
+        embed_ms.append((t1 - t0) * 1000)
+        search_ms.append((t2 - t1) * 1000)
+        total_ms.append((t2 - t0) * 1000)
+        rank = metrics.gold_rank(hits, t["golds"])
         row = {"turn_id": t["turn_id"], "query": q, "type": t["type"], "kind": s["kind"],
+               "lookalike": bool(s.get("lookalike")), "drug": t.get("drug"),
                "position": "first" if i == 0 else "followup", "gold_rank": rank,
                "top5": [[h["source_path"], (h["metadata"] or {}).get("section")]
-                        for h in hits[:5]], "latency_ms": ms}
+                        for h in hits[:5]],
+               "embed_ms": embed_ms[-1], "search_ms": search_ms[-1], "total_ms": total_ms[-1]}
         if answers:
             answer_fn, score_fn = answers
             top = hits[:ANSWER_HITS]
             res = await answer_fn(q, top)
+            scores = score_fn(res, top, t["answer"], rank is not None and rank <= ANSWER_HITS,
+                              gold=t["golds"])
             row["answer"] = {"text": res.get("text"), "citations": res.get("citations"),
                              "abstained": res.get("abstained"), "latency_ms": res.get("latency_ms"),
-                             **score_fn(res, top, t["answer"],
-                                        rank is not None and rank <= ANSWER_HITS)}
+                             **scores}
             if res.get("latency_ms") is not None:
                 answer_ms.append(res["latency_ms"])
         rows.append(row)
 
     agg = metrics.aggregates(rows)
-    agg["latency_ms"] = _latency(search_ms) | {"embed_batch_total": embed_ms}
+    agg["latency"] = {"embed_ms": _stats(embed_ms), "search_ms": _stats(search_ms),
+                      "total_ms": _stats(total_ms), "embed_batch_ms": embed_batch_ms,
+                      "model_load_s": model_load_s}
     if answers:
-        ans = {"n": len(rows)}
-        for key in ANSWER_KEYS:
-            vals = [r["answer"][key] for r in rows if r["answer"].get(key) is not None]
-            ans[key] = sum(vals) / len(vals) if vals else None
-        ans["latency_ms"] = _latency(answer_ms)
-        agg["answers"] = ans
+        agg["answers"] = _answer_aggregates(rows, answer_ms)
     s = settings
     config = {"mode": mode, "field": field, "k_values": list(metrics.KS),
               "git_commit": _git_commit(), "timestamp": datetime.now(UTC).isoformat(),
+              "extra_transcript_ids": len(extra),
               "models": {"embed": getattr(s, "embed_model", None),
                          "rerank": getattr(s, "rerank_model", None),
                          "answer": getattr(s, "answer_model", None) if answers else None},

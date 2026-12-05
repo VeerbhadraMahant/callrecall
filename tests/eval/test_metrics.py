@@ -3,6 +3,7 @@ import pytest
 from callrecall.eval import metrics
 
 GOLD = {"source_path": "a.pdf", "section": "S1"}
+ALT = {"source_path": "b.md", "section": "T"}
 
 
 def hit(path, section):
@@ -10,15 +11,22 @@ def hit(path, section):
 
 
 def test_relevance_needs_path_and_section():
-    assert metrics.is_relevant(hit("a.pdf", "S1"), GOLD)
-    assert not metrics.is_relevant(hit("a.pdf", "S2"), GOLD)
-    assert not metrics.is_relevant(hit("b.pdf", "S1"), GOLD)
+    assert metrics.is_relevant(hit("a.pdf", "S1"), [GOLD])
+    assert metrics.is_relevant(hit("a.pdf", "S1"), GOLD)  # a bare dict is accepted
+    assert not metrics.is_relevant(hit("a.pdf", "S2"), [GOLD])
+    assert not metrics.is_relevant(hit("b.pdf", "S1"), [GOLD])
+
+
+def test_any_gold_matches():
+    assert metrics.is_relevant(hit("b.md", "T"), [GOLD, ALT])
+    assert not metrics.is_relevant(hit("b.md", "T"), [GOLD])
 
 
 def test_gold_rank():
     hits = [hit("a.pdf", "S2"), hit("b.pdf", "S1"), hit("a.pdf", "S1")]
-    assert metrics.gold_rank(hits, GOLD) == 3
-    assert metrics.gold_rank(hits[:2], GOLD) is None
+    assert metrics.gold_rank(hits, [GOLD]) == 3
+    assert metrics.gold_rank(hits, [GOLD, {"source_path": "b.pdf", "section": "S1"}]) == 2
+    assert metrics.gold_rank(hits[:2], [GOLD]) is None
 
 
 def test_aggregate_hand_computed():
@@ -38,9 +46,10 @@ def test_empty_aggregate():
 
 def test_grouping():
     rows = [
-        {"gold_rank": 1, "type": "x", "kind": "k1", "position": "first"},
-        {"gold_rank": None, "type": "y", "kind": "k1", "position": "followup"},
-        {"gold_rank": 2, "type": "x", "kind": "k2", "position": "followup"},
+        {"gold_rank": 1, "type": "x", "kind": "k1", "position": "first", "lookalike": True},
+        {"gold_rank": None, "type": "y", "kind": "k1", "position": "followup",
+         "lookalike": False},
+        {"gold_rank": 2, "type": "x", "kind": "k2", "position": "followup", "lookalike": False},
     ]
     agg = metrics.aggregates(rows)
     assert agg["overall"]["recall@1"] == pytest.approx(1 / 3)
@@ -48,3 +57,5 @@ def test_grouping():
     assert agg["by_kind"]["k1"]["recall@10"] == 0.5
     assert agg["by_position"]["followup"]["recall@3"] == 0.5
     assert agg["by_position"]["first"]["recall@1"] == 1.0
+    assert agg["by_lookalike"]["lookalike"]["n"] == 1
+    assert agg["by_lookalike"]["other"]["mrr@10"] == 0.25
